@@ -3,22 +3,40 @@
 **Four AI agents research a question, cite their sources and review each other's work, and a
 person approves the plan and the final report before anything leaves the system.**
 
-[![CI](https://github.com/Charanloyal/Agent-Orchestration-System-/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Charanloyal/Agent-Orchestration-System-/actions/workflows/ci.yml)
+[![CI](https://github.com/charan-reddy-dev/Agent-Orchestration-System-/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/charan-reddy-dev/Agent-Orchestration-System-/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 **Live demo:** https://aos-web-8b4t.onrender.com (free Render instance: the first request after
-15 idle minutes takes up to a minute; sign-in is by invitation or access request). 15-credit
-AI/ML major project.
+15 idle minutes takes up to a minute; sign-in is by invitation or access request). Everyone who
+signs in gets a personal workspace with two sample briefs whose plans wait for their approval.
+15-credit AI/ML major project.
 
 ![Report awaiting reviewer approval, with the automatic review history](docs/assets/screenshots/04-report-with-review.png)
 
 ## How it works
 
-```text
-brief ──▶ planner ──▶ [HUMAN: approve plan] ──▶ researchers (parallel, bounded)
-      ──▶ writer (cited draft) ──▶ reviewer (≤ 2 revision rounds)
-      ──▶ [HUMAN: approve this exact report version] ──▶ export
+```mermaid
+stateDiagram-v2
+  direction LR
+  [*] --> PLANNING: brief submitted
+  PLANNING --> AWAITING_PLAN_APPROVAL: plan proposed
+  AWAITING_PLAN_APPROVAL --> PLANNING: person rejects (with comment)
+  AWAITING_PLAN_APPROVAL --> RESEARCHING: person approves this plan version
+  RESEARCHING --> WRITING: evidence collected (parallel tasks)
+  WRITING --> REVIEWING: cited draft
+  REVIEWING --> WRITING: revise (at most 2 rounds)
+  REVIEWING --> RESEARCHING: insufficient evidence
+  REVIEWING --> AWAITING_REPORT_APPROVAL: pass
+  AWAITING_REPORT_APPROVAL --> WRITING: person requests a revision (at most 2)
+  AWAITING_REPORT_APPROVAL --> SUCCEEDED: person approves this report version
+  AWAITING_REPORT_APPROVAL --> NEEDS_ATTENTION: person rejects
+  SUCCEEDED --> [*]: Markdown export with approval record
 ```
+
+Any step can also end in `FAILED` (retry resumes from the last checkpoint; finished research
+tasks are kept), `CANCELLED` or `EXPIRED` (a gate waited longer than `AOS_APPROVAL_TTL_HOURS`).
+Each run page draws this pipeline live: every agent and gate with its status, time, model
+calls, tokens and its part of the timeline ([ADR 0034](docs/decisions/0034-personal-workspaces-and-report-revisions.md)).
 
 | Agent | Does | Guarded by |
 | --- | --- | --- |
@@ -28,7 +46,29 @@ brief ──▶ planner ──▶ [HUMAN: approve plan] ──▶ researchers (p
 | **Reviewer** | Finds unsupported claims, figures and gaps; requests revisions | Deterministic checks plus the model; at most 2 rounds |
 
 The two **human approval gates** bind to a version and a digest: approving plan v2 never
-approves an edited v3, and the export records who approved which exact report.
+approves an edited v3, and the export records who approved which exact report. At the report
+gate a reviewer can also **send the report back** with instructions; the writer revises and the
+automatic review runs again. The report view puts each claim next to the passage it cites and
+marks the figures and dates found in both.
+
+```mermaid
+flowchart LR
+  U["Signed-in person"] -->|"first sign-in"| P["Personal workspace (admin)"]
+  U -->|"invitation"| T["Team workspace"]
+  subgraph WS["Each workspace: isolated data"]
+    A["Admin: members, AI engine, activity, deletion"]
+    N["Analyst: briefs, documents, plan approval, retry"]
+    R["Reviewer: report approval or revision"]
+  end
+  P --> WS
+  T --> WS
+  PA["Platform admin (AOS_PLATFORM_ADMIN_EMAILS)"] -->|"access list, requests, admin console: metadata only"| D["Deployment"]
+```
+
+Every API query is scoped to a workspace the caller belongs to; anything else answers 404.
+Platform admins manage who may sign in and see deployment-wide counts, states and model
+latency in the **Admin console**, but a workspace's briefs, reports and documents only where
+they are members ([ADR 0021](docs/decisions/0021-access-model.md)).
 
 **Style studio.** A separate page measures any pasted text, Markdown or uploaded document
 (sentence-length variation, vocabulary diversity, stock phrases per 1,000 words) and rewrites it
@@ -324,7 +364,9 @@ issuer.
 | `AOS_ALLOWED_EMAILS` / `AOS_ALLOWED_EMAIL_DOMAINS` | empty | Always allowed to sign in (matched on the provider's *verified* email) |
 | `AOS_PLATFORM_ADMIN_EMAILS` | empty | Who manages access for the whole deployment; **required in prod** ([ADR 0021](docs/decisions/0021-access-model.md)) |
 | `AOS_SIGNUP_MODE` | `open` in dev without an allowlist, else `invite` | `invite`, `request` (public request form) or `open` (refused in prod with model agents) |
-| `AOS_WORKSPACE_CREATION` | `everyone` in dev, `platform_admins` in prod | Who may create workspaces |
+| `AOS_WORKSPACE_CREATION` | `everyone` | Who may create workspaces (`everyone` or `platform_admins`) |
+| `AOS_MAX_WORKSPACES_PER_USER` | `5` | Workspaces each person may administer (platform admins are not limited) |
+| `AOS_PERSONAL_WORKSPACES` / `AOS_SAMPLE_RUNS` | `true` / `true` | A personal workspace at first sign-in, with sample briefs queued for planning ([ADR 0034](docs/decisions/0034-personal-workspaces-and-report-revisions.md)) |
 | `AOS_INVITATION_TTL_DAYS` | `14` | Invitation lifetime |
 | `AOS_OIDC_PROVIDER_LABEL` | derived from the issuer | Name on the "Continue with …" button (Google and Microsoft are recognised) |
 | `AOS_RATE_ACCESS_REQUEST_PER_IP_HOUR` | `5` | Access requests per client address per hour |

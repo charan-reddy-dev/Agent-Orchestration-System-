@@ -38,6 +38,9 @@ os.environ["AOS_ENV"] = "test"
 os.environ["AOS_LOG_JSON"] = "false"
 os.environ["AOS_PUBLIC_URL"] = "http://testserver"
 os.environ["AOS_OBJECT_STORE_DIR"] = __import__("tempfile").mkdtemp(prefix="aos-objects-")
+# Personal workspaces (ADR 0034) are tested where they are switched on; elsewhere a user made by
+# a fixture has exactly the memberships the test gives them.
+os.environ["AOS_PERSONAL_WORKSPACES"] = "false"
 if TEST_DATABASE_URL:
     os.environ["AOS_DATABASE_URL"] = TEST_DATABASE_URL
 else:

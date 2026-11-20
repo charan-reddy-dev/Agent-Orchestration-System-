@@ -24,6 +24,7 @@ import type {
   Me,
   Member,
   PlanBody,
+  PlatformOverview,
   ReportBody,
   ReviewRound,
   Role,
@@ -275,6 +276,15 @@ export function useRemoveAccess() {
   });
 }
 
+export function usePlatformOverview(enabled = true) {
+  return useQuery({
+    queryKey: [...keys.admin, "overview"],
+    queryFn: () => api<PlatformOverview>("/api/v1/admin/overview"),
+    enabled,
+    refetchInterval: 30_000,
+  });
+}
+
 export function useAdminWorkspaces(enabled = true) {
   return useQuery({
     queryKey: [...keys.admin, "workspaces"],
@@ -460,6 +470,21 @@ export function useExportReport(runId: string) {
   });
 }
 
+/** The export as text on the clipboard: the same Markdown file the download gives, recorded
+ *  as an export like any other. */
+export function useCopyReport(runId: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async (version: number) => {
+      const file = await download(`/api/v1/reports/${runId}/versions/${version}/export`);
+      await navigator.clipboard.writeText(await file.blob.text());
+      return file;
+    },
+    onSettled: () => client.invalidateQueries({ queryKey: ["exports", runId] }),
+    meta: { success: "Markdown copied to the clipboard", error: "Could not copy the report" },
+  });
+}
+
 export function useEditPlan(runId: string) {
   const client = useQueryClient();
   return useMutation({
@@ -491,7 +516,7 @@ export type DecisionInput = {
   kind: "plan" | "report";
   version: number;
   digest: string;
-  decision: "approve" | "reject";
+  decision: "approve" | "reject" | "revise";
   comment?: string;
 };
 

@@ -36,7 +36,8 @@
     "decision": {
       "enum": [
         "approve",
-        "reject"
+        "reject",
+        "revise"
       ],
       "title": "Decision",
       "type": "string"

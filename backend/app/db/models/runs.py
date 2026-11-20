@@ -138,7 +138,7 @@ class Approval(Base):
     __table_args__ = (
         UniqueConstraint("run_id", "artifact_kind", "artifact_version"),
         CheckConstraint("artifact_kind IN ('plan', 'report')", name="artifact_kind"),
-        CheckConstraint("decision IN ('approve', 'reject')", name="decision"),
+        CheckConstraint("decision IN ('approve', 'reject', 'revise')", name="decision"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=new_id)

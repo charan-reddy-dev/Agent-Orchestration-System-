@@ -34,7 +34,7 @@ test("an admin invites a newcomer, who joins with the invited role on first sign
   await expect(page.getByText("No pending invitations.")).toBeVisible();
 });
 
-test("a stranger requests access, a platform admin approves, and they start a workspace", async ({ page }) => {
+test("a stranger requests access, a platform admin approves, and they get a workspace of their own", async ({ page }) => {
   await startSignIn(page, "Erin Requester");
   await expect(page).toHaveURL(/\/signin\?error=not_allowed/);
   await expect(page.getByTestId("signin-notice")).toContainText("doesn't have access yet");
@@ -46,7 +46,9 @@ test("a stranger requests access, a platform admin approves, and they start a wo
   await expect(page.getByTestId("signin-notice")).toContainText("Request received");
 
   await signIn(page, "Carol Admin");
-  await page.getByRole("link", { name: /^Access, 1 pending request/ }).click();
+  await page.getByRole("link", { name: /^Admin, 1 pending request/ }).click();
+  await expect(page.getByRole("heading", { name: "Admin console", level: 1 })).toBeVisible();
+  await page.getByRole("link", { name: "Manage access (1 waiting)" }).click();
   const request = page.getByRole("list", { name: "Pending access requests" }).getByRole("listitem");
   await expect(request).toContainText("I lead platform research.");
   await shot(page, "15-access-requests");
@@ -57,13 +59,24 @@ test("a stranger requests access, a platform admin approves, and they start a wo
   await signOut(page);
 
   await signIn(page, "Erin Requester");
-  await expect(page.getByRole("heading", { name: "Welcome, Erin Requester" })).toBeVisible();
-  await expectNoA11yViolations(page, "onboarding");
-  await shot(page, "16-onboarding", false);
-  await page.getByLabel("Workspace name").fill("Erin's research");
-  await page.getByRole("button", { name: "Create workspace" }).click();
   await expect(page).toHaveURL(/\/w\/[0-9a-f-]{36}\/runs$/);
+  const switcher = page.getByRole("combobox", { name: "Workspace" });
+  await expect(switcher).toHaveValue(/[0-9a-f-]{36}/);
+  await expect(switcher.locator("option:checked")).toHaveText("Erin's Research Workspace");
   await expect(page.locator(".topbar .user")).toContainText("admin");
+  const samples = page.getByRole("row").filter({ hasText: "Sample" });
+  await expect(samples).toHaveCount(2);
+  await expect(page.getByText("Try it now.")).toBeVisible({ timeout: 30_000 });
+  await expectNoA11yViolations(page, "personal workspace");
+  await shot(page, "16-personal-workspace", false);
+
+  await switcher.selectOption("__new__");
+  const dialog = page.getByRole("dialog", { name: "New workspace" });
+  await expectNoA11yViolations(page, "new workspace dialog");
+  await dialog.getByLabel("Workspace name").fill("Erin's team research");
+  await dialog.getByRole("button", { name: "Create workspace" }).click();
+  await expect(page).toHaveURL(/\/w\/[0-9a-f-]{36}\/runs$/);
+  await expect(switcher.locator("option:checked")).toHaveText("Erin's team research");
 });
 
 test("an ended session sends people back to sign in, then to where they were", async ({ page, context }) => {

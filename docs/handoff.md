@@ -27,6 +27,12 @@ Current state (2026-11-13 15:00): main = release/deploy-ready, pushed after this
   Rate limits (ADR 0032): the failed run (transient errors after 5 attempts) can be retried
   after deploying; finished tasks are skipped, the failed task reuses its passages, Gemini
   rotates models on 429/503/timeouts, and a task with no answering model quotes its passages.
+  Personal workspaces (ADR 0034, migration 0013): every admitted person without a workspace
+  gets one at sign-in (or next page load) with 2 sample briefs waiting at plan approval; anyone
+  may create workspaces (5 each); report gate has "Request revision"; /admin console for
+  platform admins (metadata only); run page pipeline graph + claim/evidence pane + Copy
+  Markdown; footer Architecture dialog. Declined: a pre-approved sample run (fake approvals),
+  owner/editor/viewer rename, cross-workspace role edits, hard-coded super-admin email.
   Relevance (ADR 0033): open search drops results without a distinctive question word, and
   drops adult content. An official documentation directory (URLs checked) is fetched first.
   The writer sees every uploaded passage first (cause of the "unknown" NeuralGateway: random

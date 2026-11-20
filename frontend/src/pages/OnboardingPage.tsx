@@ -20,7 +20,8 @@ export function OnboardingPage({ me }: { me: Me }) {
   const create = useCreateWorkspace();
   const client = useQueryClient();
   const navigate = useNavigate();
-  const [name, setName] = useState("");
+  const first = me.display_name.trim().split(/\s+/)[0] || (me.email ?? "").split("@")[0] || "My";
+  const [name, setName] = useState(`${first}'s Research Workspace`);
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -40,7 +41,7 @@ export function OnboardingPage({ me }: { me: Me }) {
       </div>
       <div className="grid-2">
         {me.can_create_workspace && (
-          <Card title="Start a workspace">
+          <Card title="Create my workspace">
             <p className="muted">
               A workspace holds a team's briefs, runs, reports and documents. You'll be its admin and can invite
               people with the roles they need.

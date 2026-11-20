@@ -102,6 +102,14 @@ def create_workspace(
         principal.email
     ):
         raise Forbidden("Only platform admins can create workspaces here; ask one to create it for you")
+    if not settings.is_platform_admin(principal.email):
+        owned = db.scalar(
+            select(func.count())
+            .select_from(Membership)
+            .where(Membership.user_id == principal.user_id, Membership.role == Role.ADMIN)
+        )
+        if (owned or 0) >= settings.max_workspaces_per_user:
+            raise Forbidden(f"You already administer {owned} workspaces, the most allowed per person here")
     workspace = Workspace(name=body.name.strip())
     db.add(workspace)
     db.flush()

@@ -39,6 +39,7 @@ describe("OnboardingPage", () => {
     ]);
     render(me());
     expect(screen.getByRole("heading", { name: "Welcome, Dana" })).toBeInTheDocument();
+    await user.clear(screen.getByLabelText("Workspace name"));
     await user.type(screen.getByLabelText("Workspace name"), "  Research ");
     await user.click(screen.getByRole("button", { name: "Create workspace" }));
     expect(await screen.findByText("runs of the new workspace")).toBeInTheDocument();

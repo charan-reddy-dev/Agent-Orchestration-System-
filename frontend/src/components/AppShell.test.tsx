@@ -109,12 +109,32 @@ describe("AppShell", () => {
     expect(screen.queryByRole("link", { name: /^Access/ })).toBeNull();
   });
 
-  it("shows platform admins the access page with the number of waiting requests", async () => {
+  it("shows platform admins the admin console with the number of waiting requests", async () => {
     render(me("analyst", "llm", { is_platform_admin: true }), [
       { path: "/api/v1/admin/summary", body: { pending_requests: 2 } },
     ]);
-    const link = await screen.findByRole("link", { name: "Access, 2 pending requests" });
-    expect(link).toHaveAttribute("href", "/admin/access");
+    const link = await screen.findByRole("link", { name: "Admin, 2 pending requests" });
+    expect(link).toHaveAttribute("href", "/admin");
+  });
+
+  it("offers a new workspace from the workspace switcher", async () => {
+    const user = userEvent.setup();
+    render(me("analyst", "fake", { can_create_workspace: true }));
+    const switcher = await screen.findByRole("combobox", { name: "Workspace" });
+    await user.selectOptions(switcher, "__new__");
+    const dialog = await screen.findByRole("dialog", { name: "New workspace" });
+    expect(within(dialog).getByLabelText("Workspace name")).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("opens the architecture overview from the footer", async () => {
+    const user = userEvent.setup();
+    render(me("analyst", "fake"));
+    await user.click(await screen.findByRole("button", { name: "Architecture" }));
+    const dialog = await screen.findByRole("dialog", { name: "Architecture" });
+    expect(within(dialog).getByText("Plan approval")).toBeInTheDocument();
+    expect(within(dialog).getByRole("columnheader", { name: "Reviewer" })).toBeInTheDocument();
   });
 
   it("names the running version and commit in the footer", async () => {
@@ -136,7 +156,7 @@ describe("HomeRedirect", () => {
     mockFetch([{ path: "/api/v1/auth/me", body: me("analyst", "fake", { memberships: [] }) }]);
     renderRoutes([{ element: <RequireAuth />, children: [{ index: true, element: <HomeRedirect /> }] }], "/");
     expect(await screen.findByRole("heading", { name: "Welcome, Alice" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Create workspace" })).toBeDisabled();
+    expect(screen.getByLabelText("Workspace name")).toHaveValue("Alice's Research Workspace");
     expect(screen.getAllByText("a@example.com", { selector: "strong" }).length).toBeGreaterThan(0);
   });
 });

@@ -59,6 +59,15 @@ been deployed yet; the hosted steps are prepared and listed under *Not done*.
     (`AOS_RATE_STYLE_PER_USER_HOUR`, default 120). Nothing is stored. No detector-evasion
     claims.
 - **Agents page:** what each agent does, its inputs and outputs, and its guards.
+- **Personal workspaces and revisions** ([ADR 0034](docs/decisions/0034-personal-workspaces-and-report-revisions.md)):
+  - everyone who signs in without a workspace gets a personal one, once, with two sample briefs
+    waiting at plan approval (migration 0013);
+  - anyone may create workspaces (up to `AOS_MAX_WORKSPACES_PER_USER`), from the switcher;
+  - reviewers can send a report back with instructions (at most twice per run);
+  - admin console for platform admins: people, workspaces, run and job states, stopped runs,
+    model latency (metadata only);
+  - run page: live agent pipeline, claim-and-evidence pane with figure checks, review rate,
+    "Copy Markdown"; architecture dialog in the footer.
 - **Relevant sources only** ([ADR 0033](docs/decisions/0033-relevant-sources-and-whole-uploads.md)):
   - open-search results must share a distinctive word with the question; adult content is
     dropped;

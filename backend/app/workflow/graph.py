@@ -3,7 +3,9 @@
     planner → await_plan ─approve→ research → writer → reviewer ─pass→ await_report → finalize
                  └─reject→ planner          ↑         ├─revise──────┘(writer)
                                             └─────────┴─insufficient evidence (research)
-    Exhausted review rounds, or no evidence at all → needs_attention.
+    Exhausted review rounds, or no evidence at all → needs_attention. A person at the report
+    gate may send the report back to the writer with instructions, at most twice (ADR 0034):
+    await_report ─revise→ writer.
 
 Nodes may run more than once (crash recovery; LangGraph re-executes a node from its start
 when an interrupt is resumed). Every side effect is idempotent: versions are derived from
@@ -73,6 +75,7 @@ class RunGraphState(TypedDict, total=False):
     review_findings: list[dict[str, Any]]
     supplementary_tasks: list[dict[str, Any]]
     report_decision: str
+    human_revisions: int
     attention_reason: str | None
 
 
@@ -306,7 +309,11 @@ def build_graph(
         if next_state == RunState.RESEARCHING:
             supplementary = [
                 PlanTask(
-                    task_id=f"r{review_round}-{i}",
+                    # After a revision request, earlier rounds' task ids are already checkpointed
+                    # and would be skipped as done, so later report versions get their own.
+                    task_id=f"r{review_round}-{i}"
+                    if not state.get("human_revisions")
+                    else f"v{draft.report_version}r{review_round}-{i}",
                     question=f.requested_action,
                     tools=sorted(allowed_tools(brief)),
                     expected_evidence="Evidence requested by review",
@@ -330,7 +337,22 @@ def build_graph(
             {"kind": "report", "version": state["report_version"], "digest": state["report_digest"]}
         )
         approval = verified_approval(resume, "report")
-        return {"report_decision": approval.decision}
+        if approval.decision != "revise":
+            return {"report_decision": approval.decision}
+        # The person's instructions reach the writer the way review findings do; the automatic
+        # review rounds start again for the revised version.
+        feedback = ReviewFinding(
+            finding_id=f"h-v{approval.artifact_version}",
+            severity="major",
+            category="other",
+            requested_action=(approval.comment or "Revise the report")[:500],
+        )
+        return {
+            "report_decision": "revise",
+            "review_round": 0,
+            "review_findings": [feedback.model_dump(mode="json")],
+            "human_revisions": state.get("human_revisions", 0) + 1,
+        }
 
     def finalize(state: RunGraphState) -> RunGraphState:
         ctx.crash_if("before_finalize")
@@ -381,7 +403,11 @@ def build_graph(
     builder.add_conditional_edges(
         "reviewer", lambda s: review_routes[s["review_next"]], list(review_routes.values())
     )
-    builder.add_edge("await_report", "finalize")
+    builder.add_conditional_edges(
+        "await_report",
+        lambda s: "writer" if s.get("report_decision") == "revise" else "finalize",
+        ["writer", "finalize"],
+    )
     builder.add_edge("finalize", END)
     builder.add_edge("needs_attention", END)
     return builder.compile(checkpointer=checkpointer)

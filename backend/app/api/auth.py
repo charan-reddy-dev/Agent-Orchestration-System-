@@ -42,6 +42,7 @@ from app.db.models import Membership, OidcLoginState, User, Workspace
 from app.errors import TooManyRequests
 from app.services import access
 from app.services.audit import audit
+from app.services.personal import ensure_personal_workspace
 from app.services.ratelimit import login_limit
 
 log = logging.getLogger("aos.auth")
@@ -163,12 +164,18 @@ def callback(
     assert identity.email is not None
     user = upsert_user(db, identity)
     accepted = access.accept_invitations(db, user, identity.email)
+    personal = ensure_personal_workspace(db, settings, user.id)
     raw, session = create_session(db, user.id, settings)
     audit(
         db,
         "auth.login",
         actor_user_id=user.id,
-        details={"session_id": str(session.id), "via": decision.reason, "invitations": len(accepted)},
+        details={
+            "session_id": str(session.id),
+            "via": decision.reason,
+            "invitations": len(accepted),
+            "personal_workspace": personal is not None,
+        },
     )
     db.commit()
 
@@ -238,6 +245,9 @@ def can_create_workspace(settings: Settings, email: str | None) -> bool:
 
 @router.get("/me", response_model=MeOut)
 def me(principal: CurrentPrincipal, db: DbSession, settings: AppSettings) -> MeOut:
+    # People who signed in before personal workspaces existed get theirs on their next visit.
+    ensure_personal_workspace(db, settings, principal.user_id)
+    db.commit()
     rows = db.execute(
         select(Membership.workspace_id, Workspace.name, Membership.role)
         .join(Workspace, Workspace.id == Membership.workspace_id)

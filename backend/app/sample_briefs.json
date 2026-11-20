@@ -1,0 +1,36 @@
+[
+  {
+    "topic": "Circuit breakers and Redis token-bucket rate limiting for an LLM API gateway",
+    "audience": "Backend engineers designing a gateway in front of hosted language models",
+    "research_questions": [
+      "How does the circuit breaker pattern stop repeated calls to a failing upstream service?",
+      "How can Redis Lua scripts make a token-bucket rate limiter atomic?",
+      "How should a FastAPI gateway stream model responses to clients with server-sent events?"
+    ],
+    "source_policy": {
+      "allowed_source_types": ["public_web", "vendor_docs"],
+      "allowed_domains": [],
+      "blocked_domains": []
+    },
+    "output_format": "markdown",
+    "budget": {"currency": "USD", "max_estimated_cost": "1.00"},
+    "limits": {"max_tasks": 3, "max_parallel_tasks": 2, "max_tool_calls": 30, "max_review_rounds": 2}
+  },
+  {
+    "topic": "Raft consensus for a small replicated key-value store",
+    "audience": "Students building a fault-tolerant storage project",
+    "research_questions": [
+      "How does Raft elect a leader and replicate its log?",
+      "What happens to a Raft cluster during a network partition?",
+      "How does PostgreSQL MVCC isolate concurrent transactions, by comparison?"
+    ],
+    "source_policy": {
+      "allowed_source_types": ["public_web", "vendor_docs"],
+      "allowed_domains": [],
+      "blocked_domains": []
+    },
+    "output_format": "markdown",
+    "budget": {"currency": "USD", "max_estimated_cost": "1.00"},
+    "limits": {"max_tasks": 3, "max_parallel_tasks": 2, "max_tool_calls": 30, "max_review_rounds": 2}
+  }
+]

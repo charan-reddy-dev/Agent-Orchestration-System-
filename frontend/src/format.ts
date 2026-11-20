@@ -82,7 +82,7 @@ function describeEventBody(event: RunEvent): string {
       return `Plan edited by ${str(p.role)}: v${num(p.version)} created from v${num(p.from_version)}`;
     case "decision_recorded":
       return `${str(p.kind) === "plan" ? "Plan" : "Report"} v${num(p.version)} ${
-        p.decision === "approve" ? "approved" : "rejected"
+        p.decision === "approve" ? "approved" : p.decision === "revise" ? "sent back for revision" : "rejected"
       } by ${str(p.role)}`;
     case "source_collected":
       return `${p.kind === "upload" ? "Document passage" : "Source"} collected for task ${str(p.task_id)} (${num(

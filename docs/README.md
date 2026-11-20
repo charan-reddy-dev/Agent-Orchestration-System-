@@ -216,6 +216,7 @@ All four agents are LLM-backed when `AOS_AGENT_MODE=llm`; fakes are the default.
 | [0031](decisions/0031-open-sources-and-complete-passages.md) | Keyless open sources (Wikipedia, arXiv); sentence-aware passages; short documents whole; re-index; report to Style studio | Accepted |
 | [0032](decisions/0032-rate-limits-never-fail-a-run.md) | Model rotation on 429/5xx/timeouts, two requests per key, retried tasks reuse passages, quoted-findings fallback | Accepted |
 | [0033](decisions/0033-relevant-sources-and-whole-uploads.md) | Relevance filter and adult-content block on open search; official documentation directory; every uploaded passage reaches the writer | Accepted |
+| [0034](decisions/0034-personal-workspaces-and-report-revisions.md) | Personal workspace with sample briefs at first sign-in; self-serve workspaces; report revision requests; admin console; live agent pipeline | Accepted |
 
 ## Session handoff
 

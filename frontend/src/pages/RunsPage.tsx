@@ -2,7 +2,7 @@ import { Link, useOutletContext, useParams } from "react-router";
 
 import { useDocumentTitle, useRuns } from "../api/hooks";
 import type { Me } from "../api/types";
-import { Card, EmptyState, ErrorBanner, Spinner, StateBadge } from "../components/ui";
+import { Badge, Card, EmptyState, ErrorBanner, Spinner, StateBadge } from "../components/ui";
 import { formatDateTime } from "../format";
 
 export function RunsPage() {
@@ -11,6 +11,7 @@ export function RunsPage() {
   const me = useOutletContext<Me>();
   const role = me.memberships.find((m) => m.workspace_id === workspaceId)?.role;
   const runs = useRuns(workspaceId);
+  const samplesWaiting = (runs.data ?? []).some((r) => r.sample && r.state === "AWAITING_PLAN_APPROVAL");
 
   return (
     <div className="stack">
@@ -25,6 +26,13 @@ export function RunsPage() {
           </Link>
         )}
       </div>
+      {samplesWaiting && (
+        <div className="banner banner-waiting" role="status">
+          <strong>Try it now.</strong> Sample briefs were queued when this workspace was created, and their plans are
+          waiting for your approval. Open one, check the proposed tasks, and approve it to watch the agents research,
+          write and review.
+        </div>
+      )}
       <Card>
         {runs.isPending && <Spinner />}
         {runs.isError && <ErrorBanner error={runs.error} title="Could not load runs" />}
@@ -50,6 +58,12 @@ export function RunsPage() {
                   <tr key={run.id}>
                     <td>
                       <Link to={`/runs/${run.id}`}>{run.topic}</Link>
+                      {run.sample && (
+                        <>
+                          {" "}
+                          <Badge>Sample</Badge>
+                        </>
+                      )}
                     </td>
                     <td>
                       <StateBadge state={run.state} />

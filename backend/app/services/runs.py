@@ -31,6 +31,8 @@ from app.services.audit import audit
 from app.services.events import append_event, set_run_state
 
 DECISION_ACTIONS = {"plan": Action.PLAN_DECIDE, "report": Action.REPORT_DECIDE}
+# Revision requests per run from the report gate (ADR 0034); each costs a writer and a review call.
+MAX_HUMAN_REVISIONS = 2
 
 
 def get_run(
@@ -206,6 +208,10 @@ def decide(
 ) -> Approval:
     """FR-04: bind the decision to the exact current version and digest, check permission at
     decision time, and durably schedule resumption, all in one transaction."""
+    if decision == "revise" and kind != "report":
+        raise Unprocessable("Only a report can be sent back for revision; reject the plan to get a new one")
+    if decision == "revise" and not (comment or "").strip():
+        raise Unprocessable("Say what to change: the comment is the writer's instructions")
     request = ApprovalDecision(
         artifact_kind=kind,
         artifact_version=version,
@@ -220,6 +226,17 @@ def decide(
     current = latest_artifact(db, run_id, kind)
     if current is None:
         raise Conflict(f"Run has no {kind} to decide on")
+    if decision == "revise":
+        requested = db.scalar(
+            select(func.count())
+            .select_from(Approval)
+            .where(Approval.run_id == run_id, Approval.decision == "revise")
+        )
+        if (requested or 0) >= MAX_HUMAN_REVISIONS:
+            raise Conflict(
+                f"This run already had {MAX_HUMAN_REVISIONS} revision requests; "
+                "approve or reject this version"
+            )
     try:
         # Recomputes the digest from the stored body rather than trusting a stored digest.
         check_decision_matches(request, current.version, current.body)

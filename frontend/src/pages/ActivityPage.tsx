@@ -16,6 +16,7 @@ const ACTION_LABELS: Record<string, string> = {
   "plan.edit": "edited a plan",
   "report.approve": "approved a report",
   "report.reject": "rejected a report",
+  "report.revise": "sent a report back for revision",
   "report.exported": "exported a report",
   "upload.create": "uploaded a document",
   "upload.rejected": "uploaded a document that was rejected",

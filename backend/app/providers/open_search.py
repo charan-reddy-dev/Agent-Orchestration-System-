@@ -30,7 +30,7 @@ WIKIPEDIA_API = "https://en.wikipedia.org/w/api.php"
 ARXIV_API = "https://export.arxiv.org/api/query"
 USER_AGENT = (
     "AgentOrchestrationSystem/1.0 (academic research assistant; "
-    "https://github.com/Charanloyal/Agent-Orchestration-System-)"
+    "https://github.com/charan-reddy-dev/Agent-Orchestration-System-)"
 )
 MAX_ARTICLE_CHARS = 20_000
 _ATOM = {"a": "http://www.w3.org/2005/Atom"}

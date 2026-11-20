@@ -51,8 +51,9 @@ ALLOWED_TRANSITIONS: dict[RunState, frozenset[RunState]] = {
         }
     ),
     S.AWAITING_REPORT_APPROVAL: frozenset(
-        # A rejected report is never exportable as approved; it needs attention.
-        {S.SUCCEEDED, S.NEEDS_ATTENTION, S.CANCELLED, S.EXPIRED}
+        # A rejected report is never exportable as approved; it needs attention. A revision
+        # request sends it back to the writer (ADR 0034).
+        {S.SUCCEEDED, S.NEEDS_ATTENTION, S.WRITING, S.CANCELLED, S.EXPIRED}
     ),
     # In-flight calls may finish; their results are recorded but no new work is scheduled.
     S.CANCEL_REQUESTED: frozenset({S.CANCELLED, S.FAILED}),

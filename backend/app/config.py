@@ -141,8 +141,14 @@ class Settings(BaseSettings):
     # Comma-separated verified emails that manage access for the whole deployment. Required
     # in prod, so someone can always approve requests and administer the access list.
     platform_admin_emails: str = ""
-    # Who may create workspaces. Unset: everyone in dev/test, platform admins in prod.
+    # Who may create workspaces. Unset: everyone (ADR 0034; was platform admins in prod), with
+    # at most max_workspaces_per_user created by each person who is not a platform admin.
     workspace_creation: Literal["everyone", "platform_admins"] | None = None
+    max_workspaces_per_user: int = Field(default=5, ge=1, le=100)
+    # Everyone who signs in without a workspace gets a personal one, once (ADR 0034), with
+    # sample briefs queued for planning so the plan-approval step can be tried at once.
+    personal_workspaces: bool = True
+    sample_runs: bool = True
     invitation_ttl_days: int = 14
     # Name shown on the sign-in button ("Continue with ..."). Unset: derived from the issuer.
     oidc_provider_label: str | None = None
@@ -182,7 +188,7 @@ class Settings(BaseSettings):
     def effective_workspace_creation(self) -> Literal["everyone", "platform_admins"]:
         if self.workspace_creation is not None:
             return self.workspace_creation
-        return "platform_admins" if self.env == "prod" else "everyone"
+        return "everyone"
 
     @property
     def provider_label(self) -> str:

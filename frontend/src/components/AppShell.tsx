@@ -1,9 +1,12 @@
-import { Link, NavLink, Navigate, Outlet, useLocation, useOutletContext, useParams } from "react-router";
+import { useState, type FormEvent } from "react";
+import { Link, NavLink, Navigate, Outlet, useLocation, useNavigate, useOutletContext, useParams } from "react-router";
 
-import { useAdminSummary, useAiEngine, useBuild, useMe, useSignOut } from "../api/hooks";
+import { useAdminSummary, useAiEngine, useBuild, useCreateWorkspace, useMe, useSignOut } from "../api/hooks";
 import type { Me } from "../api/types";
 import { OnboardingPage } from "../pages/OnboardingPage";
 import { ThemeToggle } from "../theme";
+import { ArchitectureDialog } from "./ArchitectureDialog";
+import { Dialog } from "./Dialog";
 import { ErrorBanner, Spinner } from "./ui";
 
 /** Gate for signed-in pages. Unauthenticated users go to /signin and come back afterwards. */
@@ -50,11 +53,8 @@ function AppShell({ me }: { me: Me }) {
         )}
         <div className="topbar-right">
           <EnginePill me={me} workspaceId={current?.workspace_id} isAdmin={current?.role === "admin"} />
-          {me.is_platform_admin && <AccessLink />}
-          {me.memberships.length > 1 && current && (
-            <WorkspaceSwitcher me={me} currentId={current.workspace_id} />
-          )}
-          {current && me.memberships.length <= 1 && <span className="muted workspace-name">{current.workspace_name}</span>}
+          {me.is_platform_admin && <AdminLink />}
+          {current && <WorkspaceSwitcher me={me} currentId={current.workspace_id} />}
           <span className="user" title={me.email ?? undefined}>
             {me.display_name}
             {current && <span className="muted small"> · {current.role}</span>}
@@ -109,21 +109,28 @@ function EnginePill({ me, workspaceId, isAdmin }: { me: Me; workspaceId?: string
 /** The running release and commit, so a demo shows exactly which build is live. */
 function BuildFooter() {
   const build = useBuild().data;
+  const [open, setOpen] = useState(false);
   return (
     <footer className="build-footer small muted">
-      {build && (build.commit ? `v${build.version} · ${build.commit.slice(0, 7)}` : `v${build.version}`)}
+      <button type="button" className="link-button" onClick={() => setOpen(true)}>
+        Architecture
+      </button>
+      {build && (
+        <span>{build.commit ? `v${build.version} · ${build.commit.slice(0, 7)}` : `v${build.version}`}</span>
+      )}
+      {open && <ArchitectureDialog onClose={() => setOpen(false)} />}
     </footer>
   );
 }
 
-/** Platform admins: deployment-wide access, with the number of requests waiting. */
-function AccessLink() {
+/** Platform admins: the admin console, with the number of access requests waiting. */
+function AdminLink() {
   const summary = useAdminSummary(true);
   const pending = summary.data?.pending_requests ?? 0;
-  const label = pending > 0 ? `Access, ${pending} pending ${pending === 1 ? "request" : "requests"}` : undefined;
+  const label = pending > 0 ? `Admin, ${pending} pending ${pending === 1 ? "request" : "requests"}` : undefined;
   return (
-    <NavLink to="/admin/access" className="access-link" aria-label={label}>
-      Access
+    <NavLink to="/admin" className="access-link" aria-label={label}>
+      Admin
       {pending > 0 && (
         <span className="badge badge-waiting" aria-hidden="true">
           {pending}
@@ -133,19 +140,69 @@ function AccessLink() {
   );
 }
 
+const NEW_WORKSPACE = "__new__";
+
+/** Every workspace the person belongs to, and (where allowed) a new one. */
 function WorkspaceSwitcher({ me, currentId }: { me: Me; currentId: string }) {
+  const [creating, setCreating] = useState(false);
   return (
-    <select
-      aria-label="Workspace"
-      value={currentId}
-      onChange={(event) => window.location.assign(`/w/${event.target.value}/runs`)}
-    >
-      {me.memberships.map((m) => (
-        <option key={m.workspace_id} value={m.workspace_id}>
-          {m.workspace_name}
-        </option>
-      ))}
-    </select>
+    <>
+      <select
+        aria-label="Workspace"
+        className="workspace-switcher"
+        value={currentId}
+        onChange={(event) => {
+          if (event.target.value === NEW_WORKSPACE) setCreating(true);
+          else window.location.assign(`/w/${event.target.value}/runs`);
+        }}
+      >
+        {me.memberships.map((m) => (
+          <option key={m.workspace_id} value={m.workspace_id}>
+            {m.workspace_name}
+          </option>
+        ))}
+        {me.can_create_workspace && <option value={NEW_WORKSPACE}>+ New workspace…</option>}
+      </select>
+      {creating && <NewWorkspaceDialog onClose={() => setCreating(false)} />}
+    </>
+  );
+}
+
+export function NewWorkspaceDialog({ onClose }: { onClose: () => void }) {
+  const create = useCreateWorkspace();
+  const navigate = useNavigate();
+  const [name, setName] = useState("");
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    create.mutate(name.trim(), {
+      onSuccess: (workspace) => {
+        onClose();
+        navigate(`/w/${workspace.id}/runs`);
+      },
+    });
+  };
+  return (
+    <Dialog title="New workspace" onClose={onClose}>
+      <form className="stack" onSubmit={submit}>
+        <p className="muted small">
+          A workspace keeps its own briefs, runs, documents and AI engine. You'll be its admin and can invite people
+          from its settings.
+        </p>
+        <label className="field">
+          <span>Workspace name</span>
+          <input value={name} onChange={(e) => setName(e.target.value)} maxLength={100} required autoFocus />
+        </label>
+        {create.isError && <ErrorBanner error={create.error} title="The workspace was not created" />}
+        <div className="row end">
+          <button type="button" className="btn btn-ghost" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="btn btn-primary" disabled={!name.trim() || create.isPending}>
+            {create.isPending ? "Creating…" : "Create workspace"}
+          </button>
+        </div>
+      </form>
+    </Dialog>
   );
 }
 

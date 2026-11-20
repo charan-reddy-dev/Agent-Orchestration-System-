@@ -66,8 +66,12 @@ There are two ways in, depending on the deployment:
   and an optional reason. You get the same confirmation whatever happens next. A platform
   admin approves or denies; once approved, sign in with the same email.
 
-Signed in but in no workspace yet? The welcome page lets you **start a workspace** (where the
-deployment allows it; you become its admin) or tells you which email to give an admin.
+**Your own workspace.** The first time you sign in without an invitation, the app creates
+*<your first name>'s Research Workspace* with you as its admin. It contains two **Sample**
+briefs whose plans wait for your approval: open one, check the tasks and approve it to watch
+the agents research, write and review. Use the workspace menu in the top bar to switch
+workspaces or create another (**+ New workspace**; up to five each). If you ever leave every
+workspace, the welcome page offers **Create my workspace**.
 
 ![Welcome page](assets/screenshots/16-onboarding.png)
 
@@ -104,8 +108,11 @@ each may use, and a report outline. **Nothing is researched until an analyst app
 - **Edit plan** lets you change tasks directly; the edit becomes a new version that still
   needs approval.
 
-The progress stepper at the top shows where the run is. The **Timeline** on the right updates
-live and can be replayed after a page reload.
+The progress stepper at the top shows where the run is. Below it, the **Agent pipeline** draws
+the run as a graph: planner, plan approval, the parallel research tasks, writer, reviewer and
+report approval, each with its status, time, model calls and tokens. Select a step to see its
+part of the timeline. The **Timeline** on the right updates live and can be replayed after a
+page reload.
 
 ## 4. Research, drafting and automatic review
 
@@ -135,8 +142,19 @@ exact passage it relies on before approving:
 
 ![Reviewer inspecting a citation](assets/screenshots/07-reviewer-checks-citation.png)
 
+The **Claim and evidence** pane next to the report shows the selected claim above its passage.
+Figures and dates in the claim are highlighted, green where the passage contains them too and
+amber where it does not. Above the report, the share of claims with no reviewer findings in the
+latest round is shown.
+
 - **Approve report vN** makes that exact version exportable.
+- **Request revision** (comment required) sends the report back to the writer with your
+  instructions; the automatic review runs again and the new version returns to you. Twice per
+  run at most.
 - **Reject report** ends the run as needing attention.
+
+**Download** saves the Markdown export (approved, or watermarked as a draft); **Copy Markdown**
+puts the same text on the clipboard.
 
 Before approval, **Download draft** produces Markdown watermarked *"DRAFT - NOT APPROVED"*.
 After approval, the download is the clean, approved version, and **✨ Open in Style studio**
@@ -305,7 +323,11 @@ Below the engine card, workspace admins can:
 
 ![Access requests](assets/screenshots/15-access-requests.png)
 
-Platform admins see **Access** in the top bar, with the number of requests waiting.
+Platform admins see **Admin** in the top bar, with the number of requests waiting. The **Admin
+console** shows everyone who has signed in, every workspace with its members and roles, runs
+and jobs by state, runs that stopped and why, and model calls over the last seven days
+(average and p95 latency, errors, tokens). It shows names, counts and timings only: workspace
+content stays with members. **Manage access** opens the pages below.
 
 - **Access requests**: approve (optionally straight into a workspace, with a role) or deny.
   Decided requests are listed below and deleted after 90 days.

@@ -46,6 +46,7 @@ from app.db.session import get_sessionmaker
 from app.errors import NotFound
 from app.policy.permissions import Action
 from app.services.exports import export_report
+from app.services.personal import is_sample
 from app.services.ratelimit import user_limit, workspace_run_limit
 from app.services.retention import delete_run
 from app.services.runs import (
@@ -80,6 +81,8 @@ class RunSummary(BaseModel):
     created_by: str
     created_at: datetime
     updated_at: datetime
+    # Queued automatically in a new personal workspace (ADR 0034); otherwise an ordinary run.
+    sample: bool = False
 
 
 class JobOut(BaseModel):
@@ -136,7 +139,8 @@ class EventOut(BaseModel):
 class DecisionIn(BaseModel):
     version: int = Field(ge=1)
     digest: Sha256Hex
-    decision: Literal["approve", "reject"]
+    # "revise" (reports only): the writer revises with the comment as feedback (ADR 0034).
+    decision: Literal["approve", "reject", "revise"]
     comment: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] | None = None
 
 
@@ -154,7 +158,7 @@ class EvidenceOut(BaseModel):
     retrieved_at: datetime
 
 
-def _summary(run: Run, topic: str, creator: str) -> RunSummary:
+def _summary(run: Run, topic: str, creator: str, key: str | None = None) -> RunSummary:
     return RunSummary(
         id=run.id,
         workspace_id=run.workspace_id,
@@ -163,6 +167,7 @@ def _summary(run: Run, topic: str, creator: str) -> RunSummary:
         created_by=creator,
         created_at=run.created_at,
         updated_at=run.updated_at,
+        sample=is_sample(key),
     )
 
 
@@ -215,7 +220,7 @@ def list_runs(
 ) -> list[RunSummary]:
     check_workspace_access(db, principal, workspace_id, Action.RUN_READ)
     query = (
-        select(Run, BriefRow.body["topic"].astext, User.display_name)
+        select(Run, BriefRow.body["topic"].astext, User.display_name, BriefRow.idempotency_key)
         .join(BriefRow, BriefRow.id == Run.brief_id)
         .join(User, User.id == Run.created_by)
         .where(Run.workspace_id == workspace_id)
@@ -224,7 +229,7 @@ def list_runs(
     )
     if before is not None:
         query = query.where(Run.created_at < before)
-    return [_summary(run, topic, creator) for run, topic, creator in db.execute(query).all()]
+    return [_summary(run, topic, creator, key) for run, topic, creator, key in db.execute(query).all()]
 
 
 @router.get("/runs/{run_id}", response_model=RunDetail)
@@ -257,7 +262,7 @@ def _detail(db: DbSession, run: Run) -> RunDetail:
         .order_by(Approval.decided_at)
     ).all()
     return RunDetail(
-        **_summary(run, brief.body["topic"], creator.display_name).model_dump(),
+        **_summary(run, brief.body["topic"], creator.display_name, brief.idempotency_key).model_dump(),
         brief=brief.body,
         deadline_at=run.deadline_at,
         outcome_reason=run.outcome_reason,
@@ -629,6 +634,8 @@ class UsageLine(BaseModel):
     actual: Decimal | None
     input_tokens: int
     output_tokens: int
+    # Total model-call time recorded for this step (ADR 0034); 0 for calls made before it was.
+    latency_ms: int = 0
 
 
 class UsageOut(BaseModel):
@@ -660,6 +667,7 @@ def run_usage(run_id: uuid.UUID, principal: CurrentPrincipal, db: DbSession) -> 
             func.sum(BudgetReservation.actual_cost),
             func.coalesce(func.sum(BudgetReservation.usage["input_tokens"].as_integer()), 0),
             func.coalesce(func.sum(BudgetReservation.usage["output_tokens"].as_integer()), 0),
+            func.coalesce(func.sum(BudgetReservation.usage["latency_ms"].as_integer()), 0),
         )
         .where(BudgetReservation.run_id == run_id)
         .group_by(BudgetReservation.step, BudgetReservation.kind)
@@ -680,9 +688,16 @@ def run_usage(run_id: uuid.UUID, principal: CurrentPrincipal, db: DbSession) -> 
         price_schedules=[s for s in schedules if s],
         lines=[
             UsageLine(
-                step=st, kind=k, calls=n, estimated=e or Decimal(0), actual=a, input_tokens=i, output_tokens=o
+                step=st,
+                kind=k,
+                calls=n,
+                estimated=e or Decimal(0),
+                actual=a,
+                input_tokens=i,
+                output_tokens=o,
+                latency_ms=ms,
             )
-            for st, k, n, e, a, i, o in rows
+            for st, k, n, e, a, i, o, ms in rows
         ],
         note=(
             "Estimated from configured price schedules and provider-reported usage; "

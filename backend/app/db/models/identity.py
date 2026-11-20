@@ -50,6 +50,9 @@ class User(CreatedAtMixin, Base):
     email: Mapped[str | None] = mapped_column(String(320), index=True)
     display_name: Mapped[str] = mapped_column(String(200), nullable=False)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When this person's personal workspace was created (or found unnecessary); set once, so
+    # someone who later leaves every workspace is not given a new one automatically (ADR 0034).
+    personal_workspace_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     memberships: Mapped[list[Membership]] = relationship(back_populates="user")
 

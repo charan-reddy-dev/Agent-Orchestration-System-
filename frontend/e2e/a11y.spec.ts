@@ -37,7 +37,10 @@ async function visitAll(page: Page, runUrl: string, check: (label: string) => Pr
   await page.goto(runUrl);
   await expect(page.getByTestId("run-state")).toBeVisible();
   await check("run");
-  await page.getByRole("link", { name: /^Access/ }).click();
+  await page.getByRole("link", { name: /^Admin/ }).click();
+  await expect(page.getByRole("heading", { name: "Admin console", level: 1 })).toBeVisible();
+  await check("admin console");
+  await page.getByRole("link", { name: /^Manage access/ }).click();
   await expect(page.getByRole("heading", { name: "Access", level: 1 })).toBeVisible();
   await check("access");
   await page.goto("/no/such/page");

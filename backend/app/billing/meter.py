@@ -11,6 +11,7 @@ This is estimated accounting. It stops *scheduling* work when funds run out; it 
 provider-side billing cap, and in-flight calls may finish.
 """
 
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -150,6 +151,10 @@ def spend_for(session: Any, run_id: uuid.UUID, budget: Decimal) -> Spend:
     return Spend(budget, Decimal(row[0]), Decimal(row[1]), Decimal(row[2]), Decimal(row[3]))
 
 
+def _elapsed_ms(started: float) -> int:
+    return round((time.perf_counter() - started) * 1000)
+
+
 class MeteredLlm:
     """Wraps an LLM provider so every call is reserved before and reconciled after."""
 
@@ -173,6 +178,7 @@ class MeteredLlm:
                 "max_output_tokens": reserved_output,
             },
         )
+        started = time.perf_counter()
         with span("llm.call", step=self.step, provider=self.name, model=self.model) as current:
             try:
                 result = self.inner.complete(
@@ -181,7 +187,10 @@ class MeteredLlm:
             except Exception:
                 # The request may have reached the provider; keep the estimate, flagged uncertain.
                 self.meter.reconcile(
-                    reservation, actual=estimate, usage={"model": self.model, "error": True}, uncertain=True
+                    reservation,
+                    actual=estimate,
+                    usage={"model": self.model, "error": True, "latency_ms": _elapsed_ms(started)},
+                    uncertain=True,
                 )
                 raise
             usage = result.usage
@@ -199,6 +208,7 @@ class MeteredLlm:
                 "model": usage.model,
                 "input_tokens": usage.input_tokens,
                 "output_tokens": usage.output_tokens,
+                "latency_ms": _elapsed_ms(started),
             },
         )
         return result

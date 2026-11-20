@@ -44,7 +44,7 @@ def test_safe_production_settings_are_accepted() -> None:
     assert settings.email_allowed("Ana@Example.org") and not settings.email_allowed("eve@evil.test")
     assert not settings.email_allowed(None), "unverified or missing email never passes an allowlist"
     assert settings.effective_signup_mode == "invite", "prod defaults to invite-only sign-in"
-    assert settings.effective_workspace_creation == "platform_admins"
+    assert settings.effective_workspace_creation == "everyone", "self-serve, capped per person (ADR 0034)"
     assert settings.is_platform_admin("ops@example.org") and not settings.is_platform_admin("ana@example.org")
     without_allowlist = Settings(**{**SAFE_PROD, "allowed_email_domains": ""})
     assert without_allowlist.effective_signup_mode == "invite", "no allowlist no longer means anyone"

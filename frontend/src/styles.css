@@ -671,3 +671,76 @@ button.flow-node { cursor: pointer; }
 .narrow { max-width: 80rem; }
 .role-list { margin: 0; padding-left: 1.1rem; }
 .role-list code { overflow-wrap: anywhere; }
+/* --- Agent pipeline (ADR 0034) ------------------------------------------------------------ */
+.pipeline { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0.75rem; }
+.pipe-node { position: relative; min-width: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+.pipe-node:not(:last-child)::after { content: "\2192"; position: absolute; right: -0.68rem; top: 1.1rem; color: var(--muted); font-size: 0.8rem; }
+.pipe-button { all: unset; box-sizing: border-box; cursor: pointer; display: flex; flex-direction: column; gap: 0.25rem; padding: 0.6rem 0.7rem; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); min-height: 100%; }
+.pipe-button:hover { border-color: var(--border-strong); }
+.pipe-button:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.pipe-button[aria-expanded="true"] { border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); }
+.pipe-human .pipe-button { border-style: dashed; }
+.pipe-head { display: flex; align-items: center; gap: 0.45rem; }
+.pipe-dot { width: 0.6rem; height: 0.6rem; border-radius: 50%; background: var(--tone-neutral-fg); flex: none; }
+.pipe-status { font-size: 0.78rem; font-weight: 600; color: var(--muted); }
+.pipe-role { line-height: 1.3; }
+.pipe-metrics { display: flex; flex-wrap: wrap; gap: 0.15rem 0.6rem; color: var(--text); }
+.pipe-running .pipe-dot { background: var(--primary); box-shadow: 0 0 0 4px var(--primary-soft); }
+.pipe-running .pipe-status { color: var(--primary); }
+.pipe-waiting .pipe-dot { background: var(--tone-waiting-fg); box-shadow: 0 0 0 4px var(--tone-waiting-bg); }
+.pipe-waiting .pipe-status { color: var(--tone-waiting-fg); }
+.pipe-done .pipe-dot { background: var(--tone-success-fg); }
+.pipe-done .pipe-status { color: var(--tone-success-fg); }
+.pipe-revised .pipe-dot { background: var(--tone-progress-fg); }
+.pipe-revised .pipe-status { color: var(--tone-progress-fg); }
+.pipe-failed .pipe-dot { background: var(--tone-danger-fg); }
+.pipe-failed .pipe-status { color: var(--tone-danger-fg); }
+.pipe-tasks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.2rem; font-size: 0.78rem; }
+.pipe-task { padding: 0.15rem 0.45rem; border-radius: var(--radius-sm); background: var(--tone-neutral-bg); color: var(--tone-neutral-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pipe-task.pipe-done { background: var(--tone-success-bg); color: var(--tone-success-fg); }
+.pipe-task.pipe-running { background: var(--tone-progress-bg); color: var(--tone-progress-fg); }
+.pipe-task.pipe-failed { background: var(--tone-danger-bg); color: var(--tone-danger-fg); }
+.pipe-detail { margin-top: 0.9rem; border-top: 1px solid var(--border); padding-top: 0.75rem; }
+@media (prefers-reduced-motion: no-preference) { .pipe-running .pipe-dot { animation: pipe-pulse 1.6s ease-in-out infinite; } }
+@keyframes pipe-pulse { 50% { box-shadow: 0 0 0 7px var(--primary-soft); } }
+@media (max-width: 1240px) { .pipeline { grid-template-columns: repeat(3, minmax(0, 1fr)); } .pipe-node:nth-child(3n)::after { content: none; } }
+@media (max-width: 640px) { .pipeline { grid-template-columns: minmax(0, 1fr); } .pipe-node::after { content: none !important; } }
+
+/* --- Claim verifier ------------------------------------------------------------------------ */
+mark.anchor { background: var(--tone-info-bg); color: var(--tone-info-fg); border-radius: 3px; padding: 0 0.15em; }
+mark.anchor-found { background: var(--tone-success-bg); color: var(--tone-success-fg); }
+mark.anchor-missing { background: var(--tone-warning-bg); color: var(--tone-warning-fg); }
+.verifier-claim { border-left: 3px solid var(--primary); padding-left: 0.75rem; margin-bottom: 0.75rem; }
+.verifier-claim p { margin: 0.2rem 0; }
+.review-rate { margin: 0.25rem 0 0.75rem; }
+.report-layout { grid-template-columns: minmax(0, 1fr) minmax(0, 0.8fr); }
+@media (max-width: 960px) { .report-layout, .report-layout:has(.evidence-panel) { grid-template-columns: minmax(0, 1fr); } .evidence-panel { position: static; } }
+
+/* --- Dialogs ------------------------------------------------------------------------------- */
+.modal-backdrop { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 1rem; background: rgb(0 0 0 / 55%); }
+.modal { width: min(32rem, 100%); max-height: calc(100vh - 2rem); overflow: auto; }
+.modal-wide { width: min(60rem, 100%); }
+.modal:focus { outline: none; }
+.build-footer { display: flex; justify-content: flex-end; gap: 1rem; align-items: center; }
+.workspace-switcher { max-width: 16rem; min-width: 0; flex: 0 1 auto; text-overflow: ellipsis; }
+@media (max-width: 640px) { .workspace-switcher { max-width: 6.5rem; } }
+
+/* --- Architecture dialog ------------------------------------------------------------------- */
+.arch-flow { list-style: none; margin: 0.5rem 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.5rem 1.4rem; }
+.arch-node { position: relative; display: flex; flex-direction: column; padding: 0.4rem 0.6rem; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.arch-node:not(:last-child)::after { content: "\2192"; position: absolute; right: -1.1rem; top: 50%; transform: translateY(-50%); color: var(--muted); }
+.arch-person { border-style: dashed; border-color: var(--tone-waiting-fg); }
+.arch-agent { border-color: var(--primary); }
+.arch-loops { margin: 0.5rem 0 0; padding-left: 1.1rem; }
+.arch-guarantees { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.6rem 1.2rem; margin: 0; }
+.arch-guarantees dt { font-weight: 600; }
+.arch-guarantees dd { margin: 0.1rem 0 0; color: var(--muted); }
+@media (max-width: 640px) { .arch-guarantees { grid-template-columns: minmax(0, 1fr); } }
+
+/* --- Admin console ------------------------------------------------------------------------- */
+.stat-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0.75rem; }
+.stat { display: flex; flex-direction: column; gap: 0.15rem; }
+.stat-value { font-size: 1.6rem; font-weight: 700; }
+.state-counts { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; }
+@media (max-width: 1100px) { .stat-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 640px) { .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

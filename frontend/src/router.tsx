@@ -2,6 +2,7 @@ import { createBrowserRouter, type RouteObject } from "react-router";
 
 import { HomeRedirect, RequireAuth } from "./components/AppShell";
 import { ActivityPage } from "./pages/ActivityPage";
+import { AdminConsolePage } from "./pages/AdminConsolePage";
 import { AdminAccessPage } from "./pages/AdminAccessPage";
 import { AgentsPage } from "./pages/AgentsPage";
 import { NewRunPage } from "./pages/NewRunPage";
@@ -29,6 +30,7 @@ export const routes: RouteObject[] = [
       { path: "w/:workspaceId/activity", element: <ActivityPage /> },
       { path: "w/:workspaceId/settings", element: <WorkspaceSettingsPage /> },
       { path: "runs/:runId", element: <RunPage /> },
+      { path: "admin", element: <AdminConsolePage /> },
       { path: "admin/access", element: <AdminAccessPage /> },
     ],
   },

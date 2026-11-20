@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Link, useNavigate, useOutletContext, useParams } from "react-router";
 
 import {
   isTerminal,
+  useCopyReport,
   useDecide,
   useDeleteRun,
   useDocumentTitle,
@@ -30,6 +31,8 @@ import type {
   Severity,
 } from "../api/types";
 import { PlanEditor } from "../components/PlanEditor";
+import { RunPipeline } from "../components/RunPipeline";
+import { anchorsFound, markAnchors } from "../lib/anchors";
 import { Badge, Card, EmptyState, ErrorBanner, Spinner, StateBadge } from "../components/ui";
 import {
   CLAIM_KIND_LABELS,
@@ -51,6 +54,7 @@ export function RunPage() {
   const [epoch, setEpoch] = useState(0);
   const stream = useRunEvents(runId, epoch);
   const [tab, setTab] = useState<Tab | null>(null);
+  const usage = useUsage(runId);
   useDocumentTitle(run.data?.topic ?? "Run");
 
   if (run.isPending) return <Spinner label="Loading run…" />;
@@ -79,6 +83,7 @@ export function RunPage() {
       </div>
 
       <WorkflowProgress run={detail} />
+      <RunPipeline run={detail} events={stream.events} usage={usage.data} />
 
       {detail.state === "CANCEL_REQUESTED" && (
         <div className="banner banner-warning" role="status">
@@ -262,22 +267,30 @@ function DecisionPanel({ run, role }: { run: RunDetail; role: string | undefined
     );
   }
 
-  const submit = (decision: "approve" | "reject") =>
-    decide.mutate({ kind: pending.kind, version: pending.version, digest: pending.digest, decision,
-                    comment: comment.trim() || undefined });
+  const revisions = run.decisions.filter((d) => d.decision === "revise").length;
+  const canRevise = !isPlan && revisions < MAX_REVISION_REQUESTS;
+  const submit = (decision: "approve" | "reject" | "revise") =>
+    decide.mutate(
+      { kind: pending.kind, version: pending.version, digest: pending.digest, decision, comment: comment.trim() || undefined },
+      { onSuccess: () => setComment("") },
+    );
 
   return (
     <Card className="decision" title={`Your decision: ${noun} v${pending.version}`}>
       <p className="muted">
         {isPlan
           ? "Research starts only after you approve this exact plan version. Rejecting asks the planner for a revision."
-          : "Approving makes this exact report version exportable. Rejecting ends the run as needing attention."}
+          : "Approving makes this exact report version exportable. Requesting a revision sends it back to the writer with your comment as instructions; rejecting ends the run as needing attention."}
       </p>
       <p className="small muted">
         Binds to digest <code title={pending.digest}>{pending.digest.slice(0, 12)}…</code>
       </p>
       <label className="field">
-        <span>Comment (optional{isPlan ? "; guides the revision if you reject" : ""})</span>
+        <span>
+          {isPlan
+            ? "Comment (optional; guides the revision if you reject)"
+            : `Comment (required to request a revision; ${MAX_REVISION_REQUESTS - revisions} of ${MAX_REVISION_REQUESTS} left)`}
+        </span>
         <textarea rows={2} maxLength={500} value={comment} onChange={(e) => setComment(e.target.value)} />
       </label>
       {decide.isError && <ErrorBanner error={decide.error} title="Decision not recorded" />}
@@ -285,6 +298,17 @@ function DecisionPanel({ run, role }: { run: RunDetail; role: string | undefined
         <button type="button" className="btn btn-secondary" disabled={decide.isPending} onClick={() => submit("reject")}>
           Reject {noun}
         </button>
+        {canRevise && (
+          <button
+            type="button"
+            className="btn btn-secondary"
+            disabled={decide.isPending || !comment.trim()}
+            title={comment.trim() ? undefined : "Write what should change first"}
+            onClick={() => submit("revise")}
+          >
+            Request revision
+          </button>
+        )}
         <button type="button" className="btn btn-primary" disabled={decide.isPending} onClick={() => submit("approve")}>
           Approve {noun} v{pending.version}
         </button>
@@ -292,6 +316,8 @@ function DecisionPanel({ run, role }: { run: RunDetail; role: string | undefined
     </Card>
   );
 }
+
+const MAX_REVISION_REQUESTS = 2;
 
 function GenerationNote({ artifact }: { artifact: { author?: string; generation?: Generation | null } }) {
   const g = artifact.generation;
@@ -395,6 +421,7 @@ function ReportView({ run }: { run: RunDetail }) {
   const evidence = useEvidence(run.id, Boolean(run.report));
   const reviews = useReviews(run.id, Boolean(run.report));
   const [selected, setSelected] = useState<string | null>(null);
+  const [selectedClaim, setSelectedClaim] = useState<string | null>(null);
   const [focused, setFocused] = useState<string | null>(null);
 
   useEffect(() => {
@@ -414,6 +441,10 @@ function ReportView({ run }: { run: RunDetail }) {
   const decision = run.decisions.find((d) => d.kind === "report" && d.version === shown);
   const round = reviews.data?.find((r) => r.report_version === shown);
   const flags = claimFlags(round?.findings ?? []);
+  const allClaims = report.sections.flatMap((section) => section.claims);
+  const claim = allClaims.find((c) => c.claim_id === selectedClaim);
+  const check = claim && passage ? anchorsFound(claim.text, passage.text) : null;
+  const clean = allClaims.filter((c) => !flags.has(c.claim_id)).length;
   const showClaim = (version: number, claimId: string) => {
     setViewing(version === latest ? null : version);
     setFocused(claimId);
@@ -448,6 +479,16 @@ function ReportView({ run }: { run: RunDetail }) {
           }
         >
           <GenerationNote artifact={artifact} />
+          {round && allClaims.length > 0 && (
+            <p className="small review-rate" data-testid="review-rate">
+              <strong>
+                {clean} of {allClaims.length}
+              </strong>{" "}
+              claims had no reviewer findings in round {round.review_round} (
+              {Math.round((clean / allClaims.length) * 100)}%). Highlighted figures and dates are compared with the
+              cited passage when you open a citation.
+            </p>
+          )}
           {shown !== latest && (
             <p className="banner small" role="status">
               Earlier version kept for audit. The reviewer flagged the highlighted claims; v{latest} is current.
@@ -467,7 +508,7 @@ function ReportView({ run }: { run: RunDetail }) {
                       data-flag={flag}
                     >
                       <Badge tone={CLAIM_KIND_TONES[claim.kind]}>{CLAIM_KIND_LABELS[claim.kind]}</Badge>
-                      <span className="claim-text">{claim.text}</span>
+                      <span className="claim-text">{markAnchors(claim.text)}</span>
                       {flag && <Badge tone={SEVERITY_TONES[flag]}>{`Reviewer: ${flag}`}</Badge>}
                       {claim.evidence_ids.map((id, i) => (
                         <button
@@ -475,7 +516,11 @@ function ReportView({ run }: { run: RunDetail }) {
                           type="button"
                           className={`cite ${selected === id ? "active" : ""}`}
                           aria-label={`Show evidence ${id}`}
-                          onClick={() => setSelected(selected === id ? null : id)}
+                          onClick={() => {
+                            const closing = selected === id && selectedClaim === claim.claim_id;
+                            setSelected(closing ? null : id);
+                            setSelectedClaim(closing ? null : claim.claim_id);
+                          }}
                         >
                           [{i + 1}]
                         </button>
@@ -493,12 +538,45 @@ function ReportView({ run }: { run: RunDetail }) {
             styleLink={{ workspaceId: run.workspace_id, text: reportMarkdown(run.topic, report) }}
           />
         </Card>
-        {selected && (
-          <aside className="card evidence-panel" aria-label="Cited evidence">
-            {passage ? <EvidenceItem item={passage} /> : <Spinner label="Loading evidence…" />}
-            <button type="button" className="btn btn-ghost" onClick={() => setSelected(null)}>Close</button>
-          </aside>
-        )}
+        <aside className="card evidence-panel" aria-label="Cited evidence">
+          <h2>Claim and evidence</h2>
+          {!selected ? (
+            <p className="small muted">
+              Select a citation such as [1] to compare the claim with the exact passage it cites. Figures and dates in
+              the claim are marked where the passage contains them too.
+            </p>
+          ) : passage ? (
+            <>
+              {claim && (
+                <div className="verifier-claim">
+                  <p className="small muted">Claim {claim.claim_id}</p>
+                  <p>{markAnchors(claim.text, check?.found)}</p>
+                  {check && check.all.length > 0 && (
+                    <p className="small" data-testid="anchor-check">
+                      {check.found.size} of {check.all.length} figures and dates appear in this passage
+                      {check.found.size < check.all.length ? "; the others may be in another cited passage." : "."}
+                    </p>
+                  )}
+                </div>
+              )}
+              <EvidenceItem item={passage} anchors={check?.found} />
+            </>
+          ) : (
+            <Spinner label="Loading evidence…" />
+          )}
+          {selected && (
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => {
+                setSelected(null);
+                setSelectedClaim(null);
+              }}
+            >
+              Close
+            </button>
+          )}
+        </aside>
       </div>
       <ReviewPanel rounds={reviews.data ?? []} shown={shown} onShowClaim={showClaim} />
     </div>
@@ -549,12 +627,16 @@ function ExportControls({
   styleLink?: { workspaceId: string; text: string };
 }) {
   const exporter = useExportReport(runId);
+  const copier = useCopyReport(runId);
   const navigate = useNavigate();
   return (
     <div className="export-controls stack">
       <div className="row wrap">
         <button type="button" className="btn btn-secondary" disabled={exporter.isPending} onClick={() => exporter.mutate(version)}>
           {approved ? `Download approved report (v${version})` : `Download draft (v${version})`}
+        </button>
+        <button type="button" className="btn btn-secondary" disabled={copier.isPending} onClick={() => copier.mutate(version)}>
+          Copy Markdown
         </button>
         {approved && styleLink && (
           <button
@@ -576,6 +658,7 @@ function ExportControls({
         </span>
       </div>
       {exporter.isError && <ErrorBanner error={exporter.error} title="Export failed" />}
+      {copier.isError && <ErrorBanner error={copier.error} title="Could not copy the report" />}
       {exporter.data && (
         <p className="small muted" role="status" data-testid="export-status">
           Saved {exporter.data.filename} ({exporter.data.kind}) · sha256{" "}
@@ -702,7 +785,7 @@ function SourceLink({ url, title }: { url: string | null; title: string }) {
   );
 }
 
-function EvidenceItem({ item }: { item: Evidence }) {
+function EvidenceItem({ item, anchors }: { item: Evidence; anchors?: Set<string> }) {
   return (
     <article className="evidence">
       <header className="small">
@@ -716,12 +799,32 @@ function EvidenceItem({ item }: { item: Evidence }) {
           {item.published_on ? ` · published ${item.published_on}` : " · publication date unknown"}
         </span>
       </header>
-      <blockquote>{item.text}</blockquote>
+      <blockquote>{anchors && anchors.size > 0 ? markPassage(item.text, anchors) : item.text}</blockquote>
       <p className="small muted">
         <code>{item.evidence_id}</code> · sha256 <code title={item.text_sha256}>{item.text_sha256.slice(0, 12)}…</code>
       </p>
     </article>
   );
+}
+
+/** The passage with the claim's figures and dates that it contains marked. */
+function markPassage(text: string, anchors: Set<string>) {
+  const escaped = [...anchors].map((a) => a.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const pattern = new RegExp(`(?<![\\d.,])(${escaped.join("|")})(?![\\d])`, "g");
+  const parts: ReactNode[] = [];
+  let last = 0;
+  for (const match of text.matchAll(pattern)) {
+    const start = match.index ?? 0;
+    if (start > last) parts.push(text.slice(last, start));
+    parts.push(
+      <mark key={start} className="anchor anchor-found">
+        {match[0]}
+      </mark>,
+    );
+    last = start + match[0].length;
+  }
+  if (last < text.length) parts.push(text.slice(last));
+  return parts;
 }
 
 function Timeline({ events, status, terminal }: { events: RunEvent[]; status: string; terminal: boolean }) {

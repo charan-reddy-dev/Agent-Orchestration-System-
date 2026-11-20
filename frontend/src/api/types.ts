@@ -133,6 +133,8 @@ export type RunSummary = {
   created_by: string;
   created_at: string;
   updated_at: string;
+  /** Queued automatically in a new personal workspace (ADR 0034). */
+  sample?: boolean;
 };
 
 export type PlanTask = {
@@ -188,7 +190,7 @@ export type Decision = {
   id: string;
   kind: "plan" | "report";
   version: number;
-  decision: "approve" | "reject";
+  decision: "approve" | "reject" | "revise";
   comment: string | null;
   decided_by: string;
   decided_at: string;
@@ -300,6 +302,7 @@ export type UsageLine = {
   actual: string | null;
   input_tokens: number;
   output_tokens: number;
+  latency_ms?: number;
 };
 
 export type RunUsage = {
@@ -398,3 +401,42 @@ export type AiEngine = {
   providers: { id: AiProviderId; label: string; models: string[]; model_details?: AiModel[] }[];
 };
 export type AiEngineTest = { ok: boolean; latency_ms: number; model: string; detail: string };
+export type PlatformOverview = {
+  users: {
+    id: string;
+    display_name: string;
+    email: string | null;
+    created_at: string;
+    last_login_at: string | null;
+    workspaces: number;
+    platform_admin: boolean;
+  }[];
+  workspaces: {
+    id: string;
+    name: string;
+    created_at: string;
+    members: { display_name: string; email: string | null; role: Role }[];
+    runs: number;
+    last_run_at: string | null;
+  }[];
+  run_states: Record<string, number>;
+  job_states: Record<string, number>;
+  failed_jobs: {
+    run_id: string;
+    workspace: string;
+    state: string;
+    attempts: number;
+    last_error: string | null;
+    updated_at: string;
+  }[];
+  models: {
+    model: string;
+    calls: number;
+    errors: number;
+    avg_latency_ms: number | null;
+    p95_latency_ms: number | null;
+    input_tokens: number;
+    output_tokens: number;
+  }[];
+  model_window_days: number;
+};

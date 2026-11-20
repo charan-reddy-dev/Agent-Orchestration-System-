@@ -2,7 +2,7 @@
 
 **Final project report** · BSc final-year project (15 credits) · November 2026
 
-Repository: `Charanloyal/Agent-Orchestration-System-` · Appendices: [appendices.md](appendices.md)
+Repository: `charan-reddy-dev/Agent-Orchestration-System-` · Appendices: [appendices.md](appendices.md)
 
 ---
 

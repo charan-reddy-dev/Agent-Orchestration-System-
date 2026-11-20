@@ -240,6 +240,38 @@ describe("RunPage", () => {
     expect(within(panel).getByText(/publication date unknown/)).toBeInTheDocument();
   });
 
+  it("sends a report back with instructions and compares a claim's figures with its passage", async () => {
+    const detail = run({
+      state: "AWAITING_REPORT_APPROVAL",
+      pending_decision: { kind: "report", version: 1, digest: "b".repeat(64) },
+      report: {
+        version: 1, digest: "b".repeat(64), created_at: "2026-10-15T10:05:00Z",
+        body: { report_version: 1, plan_version: 1, sections: [{ section_id: "summary", title: "Summary", claims: [
+          { claim_id: "c1", kind: "fact", text: "Raft needs 5 servers to tolerate 2 failures.", evidence_ids: ["ev-1"] },
+        ] }] },
+      },
+    });
+    const calls = renderRun("reviewer", detail, [
+      {
+        path: `/api/v1/runs/${RUN}/evidence`,
+        body: [{ evidence_id: "ev-1", task_id: "t1", locator: null, text: "A cluster of 5 servers survives failures.",
+                 text_sha256: "c".repeat(64), source_id: "src-1", source_title: "Raft", source_kind: "web",
+                 source_url: "https://raft.github.io/", published_on: null, retrieved_at: "2026-10-15T10:01:00Z" }],
+      },
+      { method: "POST", path: `/api/v1/reports/${RUN}/decisions`, status: 201, body: { id: "d2" } },
+    ]);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Show evidence ev-1" }));
+    expect(await screen.findByTestId("anchor-check")).toHaveTextContent("1 of 2 figures and dates appear in this passage");
+
+    const revise = screen.getByRole("button", { name: "Request revision" });
+    expect(revise).toBeDisabled();
+    await user.type(screen.getByLabelText(/Comment \(required to request a revision; 2 of 2 left\)/), "Cite the failure count.");
+    await user.click(revise);
+    const post = calls.find((c) => c.method === "POST");
+    expect(post?.body).toEqual({ version: 1, digest: "b".repeat(64), decision: "revise", comment: "Cite the failure count." });
+  });
+
   it("shows review rounds, jumps to the flagged claim in the earlier version, and exports a draft", async () => {
     const section = (claims: { claim_id: string; kind: "fact" | "unknown"; text: string; evidence_ids: string[] }[]) =>
       ({ report_version: 1, plan_version: 1, sections: [{ section_id: "findings", title: "Findings", claims }] });
@@ -280,7 +312,7 @@ describe("RunPage", () => {
     expect(document.getElementById("claim-planted")).toBeNull();
 
     await user.click(within(card).getByRole("button", { name: "planted" }));
-    const flagged = await screen.findByText("It costs 37 dollars.");
+    const flagged = await screen.findByText((_, el) => el?.className === "claim-text" && el.textContent === "It costs 37 dollars.");
     expect(flagged.closest("li")).toHaveAttribute("data-flag", "blocker");
     expect(screen.getByText("Superseded")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "v1" })).toHaveAttribute("aria-pressed", "true");
