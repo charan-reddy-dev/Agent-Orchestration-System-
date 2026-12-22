@@ -114,6 +114,9 @@ class Settings(BaseSettings):
     sse_poll_seconds: float = 1.0
     # Test-only fault injection (ignored unless env is dev/test).
     crash_at: str | None = None
+    # Deterministic provider faults, e.g. "provider_timeout@writer:1" (app/workflow/faults.py,
+    # ADR 0035); test and offline-demo only, refused in prod.
+    faults: str | None = None
     # Observability (ADR 0016). Traces are off unless an exporter is chosen.
     otel_exporter: Literal["none", "console", "otlp"] = "none"
     otel_endpoint: str = "http://127.0.0.1:4318/v1/traces"
@@ -266,6 +269,17 @@ class Settings(BaseSettings):
     def _strip_trailing_slash(cls, value: str) -> str:
         return value.rstrip("/")
 
+    @field_validator("faults")
+    @classmethod
+    def _valid_faults(cls, value: str | None) -> str | None:
+        from app.workflow.faults import parse_faults
+
+        if value is not None and not value.strip():
+            return None
+        if value is not None:
+            parse_faults(value)
+        return value
+
     @model_validator(mode="after")
     def _corpus_present(self) -> Settings:
         """F9: the production image does not include eval/, so corpus search there would find
@@ -293,6 +307,8 @@ class Settings(BaseSettings):
                 )
             if self.crash_at:
                 problems.append("AOS_CRASH_AT is a test-only setting")
+            if self.faults:
+                problems.append("AOS_FAULTS is a test-only setting")
             if problems:
                 raise ValueError("unsafe production configuration: " + "; ".join(problems))
         return self

@@ -58,6 +58,7 @@ from app.workers.jobs import Lease, StaleOwner
 from app.workers.maintenance import expire_overdue_waits, reap_exhausted_jobs, run_retention
 from app.workflow.context import RunContext
 from app.workflow.errors import RunStopped, StepFailed, TransientError
+from app.workflow.faults import injector_for, with_faults
 from app.workflow.graph import build_graph
 
 log = logging.getLogger("aos.worker")
@@ -205,6 +206,8 @@ def process_one(
         if agent_factory
         else build_agents(settings, ctx, llm, fallback=settings.llm_fallback)
     )
+    if settings.faults and settings.env != "prod":
+        ctx.agents = with_faults(ctx.agents, injector_for(settings.faults))
     ctx.search = BreakerSearch(MeteredSearch(ctx.search, ctx.meter), settings)
     heartbeat = Heartbeat(ctx)
     heartbeat.start()
