@@ -35,10 +35,12 @@ def run_migrations_offline() -> None:
 def run_migrations_online() -> None:
     connectable = config.attributes.get("connection")
     if connectable is None:
+        settings = get_settings()
         engine = engine_from_config(
-            {"sqlalchemy.url": get_settings().sqlalchemy_url()},
+            {"sqlalchemy.url": settings.sqlalchemy_url()},
             prefix="sqlalchemy.",
             poolclass=pool.NullPool,
+            connect_args={"connect_timeout": settings.db_connect_timeout_seconds},
         )
         with engine.connect() as connection:
             _configure_and_run(connection)

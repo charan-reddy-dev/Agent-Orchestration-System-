@@ -8,6 +8,12 @@
 2. `--with-worker`: run the background worker as a child process, restarted if it exits.
 3. Serve the API and the built SPA with uvicorn on $PORT, as the Dockerfile's default command.
 
+If the database cannot be reached (host gone, refused, timeout, bad credentials), start-up
+retries for AOS_BOOT_DB_RETRY_SECONDS and then serves anyway in a degraded state: /readyz and
+/api/v1/status name the reason, the SPA shows it, and a background thread keeps retrying, then
+migrates and starts the worker. Any other migration failure is a defect in the build and still
+stops the process (ADR 0035).
+
 SIGTERM stops uvicorn gracefully, then asks the worker to finish its current pass.
 """
 
@@ -17,10 +23,13 @@ import os
 import subprocess
 import sys
 import threading
+import time
+from collections.abc import Callable
 
 import uvicorn
 
 from app.config import BACKEND_DIR, get_settings
+from app.db.availability import Diagnosis, boot_state
 from app.observability.logging import configure_logging
 
 log = logging.getLogger("aos.serve")
@@ -32,6 +41,83 @@ def migrate() -> None:
 
     log.info("applying migrations")
     command.upgrade(Config(str(BACKEND_DIR / "alembic.ini")), "head")
+
+
+def migrate_with_retry(
+    budget_seconds: float,
+    *,
+    run: Callable[[], None] | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+    max_delay: float = 30.0,
+) -> Diagnosis | None:
+    """Migrate, retrying connectivity failures with exponential backoff for `budget_seconds`.
+    Returns None once migrated, or the last diagnosis when the budget runs out. Failures that
+    are not about reaching the database are raised at once."""
+    run = run or migrate
+    deadline = clock() + budget_seconds
+    delay = 1.0
+    while True:
+        try:
+            run()
+            return None
+        except Exception as exc:
+            diagnosis = Diagnosis.from_exception(exc)
+            if not diagnosis.connectivity:
+                raise
+            remaining = deadline - clock()
+            log.error(
+                "database unavailable at start-up",
+                extra={
+                    "reason": diagnosis.reason,
+                    "hint": diagnosis.hint,
+                    "retry_in_s": round(min(delay, max(remaining, 0)), 1),
+                },
+            )
+            if remaining <= 0:
+                return diagnosis
+            sleep(min(delay, remaining))
+            delay = min(delay * 2, max_delay)
+
+
+class Recovery:
+    """While degraded, retries migration in the background; on success clears the degraded
+    state and calls `on_ready` (which starts the worker)."""
+
+    def __init__(
+        self,
+        on_ready: Callable[[], None],
+        *,
+        interval: float = 30.0,
+        run: Callable[[], None] | None = None,
+    ) -> None:
+        self.on_ready = on_ready
+        self.interval = interval
+        self.run = run or migrate
+        self.stopping = threading.Event()
+        self.thread = threading.Thread(target=self._loop, name="db-recovery", daemon=True)
+
+    def start(self) -> None:
+        self.thread.start()
+
+    def _loop(self) -> None:
+        while not self.stopping.wait(self.interval):
+            try:
+                self.run()
+            except Exception as exc:
+                diagnosis = Diagnosis.from_exception(exc)
+                boot_state.set_degraded(diagnosis)
+                log.error(
+                    "database still unavailable", extra={"reason": diagnosis.reason, "hint": diagnosis.hint}
+                )
+                continue
+            boot_state.clear()
+            log.info("database available; leaving degraded mode")
+            self.on_ready()
+            return
+
+    def stop(self) -> None:
+        self.stopping.set()
 
 
 class WorkerSupervisor:
@@ -78,10 +164,18 @@ def main(argv: list[str] | None = None) -> int:
 
     settings = get_settings()
     configure_logging(settings.log_level, settings.log_json)
-    if args.migrate:
-        migrate()
     supervisor = WorkerSupervisor() if args.with_worker else None
-    if supervisor:
+    recovery: Recovery | None = None
+    degraded = migrate_with_retry(settings.boot_db_retry_seconds) if args.migrate else None
+    if degraded is not None:
+        boot_state.set_degraded(degraded)
+        log.error(
+            "serving in degraded mode until the database is reachable",
+            extra={"reason": degraded.reason, "hint": degraded.hint},
+        )
+        recovery = Recovery(supervisor.start if supervisor else lambda: None)
+        recovery.start()
+    elif supervisor:
         supervisor.start()
     try:
         uvicorn.run(
@@ -94,6 +188,8 @@ def main(argv: list[str] | None = None) -> int:
             log_config=None,
         )
     finally:
+        if recovery:
+            recovery.stop()
         if supervisor:
             supervisor.stop()
     return 0

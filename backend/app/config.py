@@ -37,6 +37,12 @@ class Settings(BaseSettings):
     # SQLAlchemy pool per process (API, worker); the worker's checkpointer adds one connection.
     db_pool_size: int = Field(default=10, ge=1, le=50)
     db_max_overflow: int = Field(default=10, ge=0, le=50)
+    # Seconds a new connection may take before failing, so an unreachable database answers
+    # quickly instead of hanging requests (ADR 0035).
+    db_connect_timeout_seconds: int = Field(default=10, ge=1, le=120)
+    # `python -m app.serve --migrate`: how long start-up retries an unreachable database before
+    # serving in degraded mode (ADR 0035).
+    boot_db_retry_seconds: float = Field(default=60.0, ge=0, le=900)
     log_level: str = "INFO"
     log_json: bool = True
 

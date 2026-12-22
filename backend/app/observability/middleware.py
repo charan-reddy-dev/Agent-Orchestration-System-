@@ -1,3 +1,4 @@
+import json
 import logging
 import re
 import time
@@ -46,10 +47,12 @@ class RequestContextMiddleware:
         token = set_request_id(request_id)
         started = time.perf_counter()
         status = 500
+        response_started = False
 
         async def send_wrapper(message: Message) -> None:
-            nonlocal status
+            nonlocal status, response_started
             if message["type"] == "http.response.start":
+                response_started = True
                 status = message["status"]
                 headers = list(message.get("headers", []))
                 existing = {k.lower() for k, _ in headers}
@@ -62,7 +65,14 @@ class RequestContextMiddleware:
             with span(
                 "HTTP request", request_id=request_id, **{"http.request.method": scope["method"]}
             ) as current:
-                await self.app(scope, receive, send_wrapper)
+                try:
+                    await self.app(scope, receive, send_wrapper)
+                except Exception:
+                    # Unhandled defect: answer with the JSON envelope and this request id (never
+                    # a traceback), then re-raise so the server logs the exception in full.
+                    if not response_started:
+                        await _internal_error(send_wrapper)
+                    raise
                 route_path = getattr(scope.get("route"), "path", None) or "<unmatched>"
                 current.update_name(f"{scope['method']} {route_path}")
                 annotate(current, **{"http.route": route_path, "http.response.status_code": status})
@@ -81,3 +91,17 @@ class RequestContextMiddleware:
                 },
             )
             reset_request_id(token)
+
+
+async def _internal_error(send: Send) -> None:
+    from app.errors import INTERNAL_ERROR_BODY, error_body
+
+    body = json.dumps(error_body("internal_error", INTERNAL_ERROR_BODY)).encode()
+    await send(
+        {
+            "type": "http.response.start",
+            "status": 500,
+            "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())],
+        }
+    )
+    await send({"type": "http.response.body", "body": body})

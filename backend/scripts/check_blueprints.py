@@ -99,8 +99,13 @@ def check(path: Path) -> Blueprint:
         result.problems.append(f"expected exactly one web service, found {len(webs)}")
         return result
     web = webs[0]
-    if web.get("healthCheckPath") != "/readyz":
-        result.problems.append("the web service must use healthCheckPath /readyz")
+    # web+worker migrates in a pre-deploy command, so /readyz (database reachable, schema
+    # current) gates traffic. The single process migrates itself and, if the database is
+    # unreachable, serves a degraded status page, which a /readyz check would hide behind the
+    # platform's loading page; its own start-up still fails on any other migration error (ADR 0035).
+    expected_check = "/readyz" if workers else "/healthz"
+    if web.get("healthCheckPath") != expected_check:
+        result.problems.append(f"the web service must use healthCheckPath {expected_check}")
     values = env_values(web)
     for key, expected in WEB_VALUES.items():
         if values.get(key) != expected:
