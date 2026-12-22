@@ -50,9 +50,10 @@
      `AOS_BOOT_DB_RETRY_SECONDS` (default 60).
    - If the database is still unreachable after that, the server **binds the port anyway in a
      degraded state**:
-     - `/readyz` answers 503 with `{reason, hint}`;
+     - `/readyz` answers **200 with `"status": "degraded"`** and `{reason, hint}` (see the
+       amendment below);
      - the new public `GET /api/v1/status` names the same reason;
-     - every page shows a banner.
+     - every page shows a banner, and sign-in is paused with an explanation.
    - A background thread retries every 30 s. When it succeeds it migrates, leaves degraded mode
      and starts the worker.
    - **Any other migration failure is a defect in the build** and still stops the process, so
@@ -118,3 +119,28 @@
   the UI says so.
 - `AOS_FAULTS` is in-process: counts reset when a worker restarts. Use `AOS_CRASH_AT` for crash
   points.
+
+## Amendment (2026-12-22): readiness while degraded
+
+**What happened.** The first deploy with this ADR (`a380eb6`) still failed. The build behaved as
+designed: it bound port 10000, served the degraded page, and the recovery thread logged
+`dns_unresolved` every 30 s. But the live `aos-web` service still had its health-check path set to
+`/readyz` in the Render dashboard. A service only takes a blueprint's settings when the Blueprint
+is synced, and this change to `render.free.yaml` never was. `/readyz` answered 503, so Render
+timed out after 15 minutes ("Timed out after waiting for internal health check … /readyz"),
+stopped the instance and kept showing its loading page.
+
+**Decision.** While `app.serve` has deliberately entered degraded mode (`boot_state.degraded`),
+`/readyz` answers **200 with `{"status": "degraded", "database": {reason, hint}}`**. Readiness means
+"should receive traffic", and the explanation page should. This holds whatever health-check path
+the platform uses.
+
+**What is unchanged:**
+- `render.yaml` runs uvicorn directly, never enters degraded mode, and keeps strict `/readyz`.
+- A schema that is behind or incompatible, or a database lost *after* a healthy start, still
+  answers 503.
+- `scripts/smoke_prod.py` requires `"status": "ok"`, so a degraded deployment still fails the
+  deploy check (`tests/test_smoke_prod.py`).
+
+The sign-in page disables its button while degraded, because signing in needs the database and
+would otherwise end in a JSON 503.

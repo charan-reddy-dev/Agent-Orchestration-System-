@@ -23,6 +23,11 @@ been deployed yet; the hosted steps are prepared and listed under *Not done*.
 - **Error responses:** an unhandled error is a JSON 500 with the request ID and no traceback; a
   lost database is a 503 `database_unavailable`; a brief containing U+0000 is a 422, not a 500.
 - `/readyz` names a reason code and a hint; new public `GET /api/v1/status`.
+- **Deploy with a dead database no longer fails** on Render's `/readyz` health check:
+  - a single-process server in degraded mode answers `/readyz` 200 `{"status":"degraded", …}`,
+    so the explanation page goes live;
+  - `smoke_prod.py` still fails such a deployment;
+  - sign-in is paused while degraded.
 - **Worker:** a worker whose lease heartbeat keeps failing stops its pass instead of spending
   more budget.
 - **SPA:**
