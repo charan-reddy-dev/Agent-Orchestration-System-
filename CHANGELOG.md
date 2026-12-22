@@ -9,6 +9,48 @@ The first release meant to be used by people other than its author: anyone can b
 or ask for access, and the deployment can be verified and rolled back safely. Nothing has
 been deployed yet; the hosted steps are prepared and listed under *Not done*.
 
+### Fixed (2026-12-22, [ADR 0035](docs/decisions/0035-resilient-startup-inspector-and-faults.md))
+
+- **Live demo stuck on Render's loading page.** The free database had expired, and
+  `serve --migrate` exited before opening the port. Start-up now:
+  - classifies the failure (`dns_unresolved`, `connection_refused`, `timeout`, `auth_failed`,
+    `database_missing`, …);
+  - retries for `AOS_BOOT_DB_RETRY_SECONDS`;
+  - then serves a degraded page that names the reason, and heals itself once the database works.
+
+  A migration defect still stops start-up. Single-process blueprints check `/healthz`. The fix
+  steps are in [deploy-render.md, *Database expired*](docs/operations/deploy-render.md#database-expired).
+- **Error responses:** an unhandled error is a JSON 500 with the request ID and no traceback; a
+  lost database is a 503 `database_unavailable`; a brief containing U+0000 is a 422, not a 500.
+- `/readyz` names a reason code and a hint; new public `GET /api/v1/status`.
+- **Worker:** a worker whose lease heartbeat keeps failing stops its pass instead of spending
+  more budget.
+- **SPA:**
+  - error boundary and router error page;
+  - 30 s request timeout (150 s for model calls and uploads);
+  - HTML 502/503/504 pages explained;
+  - offline banner, with queries refetching on reconnect;
+  - mutations fail fast offline instead of a silently disabled button;
+  - malformed SSE frames ignored.
+
+### Added (2026-12-22)
+
+- **Run inspector** (`GET /api/v1/runs/{id}/inspector`, *Inspector* tab):
+  - execution trace (time per state; calls, tokens, latency, cost; retries with circuit-breaker
+    flag; failures);
+  - critic reasons per round;
+  - fidelity score per report version;
+  - anchor preservation between versions (figures, quotes, links and citations kept, added or
+    removed; unrequested removals flagged) with a side-by-side diff;
+  - budget gauges for every bounded loop.
+- **Deterministic fault injection** `AOS_FAULTS="provider_timeout@writer:1,…"` (test and offline
+  demo only, refused in prod).
+- Inline validation on the brief form; loading skeletons; cost per step in the agent pipeline.
+- **Tests:** `tests/test_resilient_boot.py`, `tests/test_inspector.py`, `tests/test_chaos.py`,
+  `e2e/chaos.spec.ts`, plus unit tests for the client, the inspector and the resilience
+  components.
+- [Intentional behaviours](docs/intentional-features.md).
+
 ### Added
 
 - **Access model** ([ADR 0021](docs/decisions/0021-access-model.md)):
