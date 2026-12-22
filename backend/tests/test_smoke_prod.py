@@ -90,6 +90,21 @@ def test_unreachable_url_fails_cleanly(capsys: pytest.CaptureFixture[str]) -> No
     assert "FAIL  reachable" in capsys.readouterr().out
 
 
+def test_a_degraded_deployment_fails_the_readiness_check(smoke: ModuleType, oidc_against: Any) -> None:
+    """A service serving its outage page answers /readyz 200 so the platform routes to it
+    (ADR 0035); the deploy check must still call that a failure, not a working deployment."""
+    from app.db.availability import Diagnosis, boot_state
+
+    boot_state.set_degraded(Diagnosis.of("dns_unresolved"))
+    try:
+        results = smoke.run("http://testserver", allow_http=True, expect_commit=None, expect_mode="open")
+    finally:
+        boot_state.clear()
+    readiness = next(r for r in results if r.name == "readiness")
+    assert not readiness.ok
+    assert '"degraded"' in readiness.detail and "dns_unresolved" in readiness.detail
+
+
 def test_older_builds_are_not_held_to_hardening_they_predate(smoke: ModuleType, oidc_against: Any) -> None:
     """CI's older-build check and rollback rehearsal 2 run this script against the 0009 build,
     which predates the v1.0 headers (G5). --older-build skips exactly those checks."""

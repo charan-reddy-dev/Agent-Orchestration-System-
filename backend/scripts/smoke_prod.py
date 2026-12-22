@@ -103,7 +103,12 @@ def run(
         f"/healthz -> {health.status}",
     )
     ready = fetch(f"{base}/readyz")
-    check("readiness", ready.status == 200, f"/readyz -> {ready.status} {ready.body[:160]!r}")
+    # 200 with "degraded" means the service is up but serving its outage page (ADR 0035).
+    check(
+        "readiness",
+        ready.status == 200 and ready.json().get("status") == "ok",
+        f"/readyz -> {ready.status} {ready.body[:160]!r}",
+    )
 
     version = fetch(f"{base}/version")
     info = version.json() if version.status == 200 else {}
