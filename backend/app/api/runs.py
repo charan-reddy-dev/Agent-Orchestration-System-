@@ -46,6 +46,7 @@ from app.db.session import get_sessionmaker
 from app.errors import NotFound
 from app.policy.permissions import Action
 from app.services.exports import export_report
+from app.services.inspector import InspectorOut, inspect_run
 from app.services.personal import is_sample
 from app.services.ratelimit import user_limit, workspace_run_limit
 from app.services.retention import delete_run
@@ -704,6 +705,14 @@ def run_usage(run_id: uuid.UUID, principal: CurrentPrincipal, db: DbSession) -> 
             "not a provider billing cap."
         ),
     )
+
+
+@router.get("/runs/{run_id}/inspector", response_model=InspectorOut)
+def run_inspector(run_id: uuid.UUID, principal: CurrentPrincipal, db: DbSession) -> InspectorOut:
+    """Execution trace, critic reasons, per-version fidelity, anchor preservation between
+    versions and every bounded loop's budget, derived read-only from stored data (ADR 0035)."""
+    run, _ = get_run(db, principal, run_id, Action.RUN_READ)
+    return inspect_run(db, run)
 
 
 @router.get("/runs/{run_id}/timeline", response_model=list[EventOut])
