@@ -9,7 +9,9 @@ person approves the plan and the final report before anything leaves the system.
 **Live demo:** https://aos-web-8b4t.onrender.com (free Render instance: the first request after
 15 idle minutes takes up to a minute; sign-in is by invitation or access request). Everyone who
 signs in gets a personal workspace with two sample briefs whose plans wait for their approval.
-15-credit AI/ML major project.
+15-credit AI/ML major project. If the demo shows only Render's loading page or a *"database is
+unavailable"* banner, its free database has expired: see
+[Database expired](docs/operations/deploy-render.md#database-expired).
 
 ![Report awaiting reviewer approval, with the automatic review history](docs/assets/screenshots/04-report-with-review.png)
 
@@ -36,7 +38,14 @@ stateDiagram-v2
 Any step can also end in `FAILED` (retry resumes from the last checkpoint; finished research
 tasks are kept), `CANCELLED` or `EXPIRED` (a gate waited longer than `AOS_APPROVAL_TTL_HOURS`).
 Each run page draws this pipeline live: every agent and gate with its status, time, model
-calls, tokens and its part of the timeline ([ADR 0034](docs/decisions/0034-personal-workspaces-and-report-revisions.md)).
+calls, tokens, cost and its part of the timeline ([ADR 0034](docs/decisions/0034-personal-workspaces-and-report-revisions.md)).
+The **Inspector** tab explains how the run got there ([ADR 0035](docs/decisions/0035-resilient-startup-inspector-and-faults.md)):
+- **Execution trace:** retries, with a flag when a circuit breaker caused one, and failures.
+- **Critic:** the reviewer's reasons for each round.
+- **Fidelity:** a score for each report version.
+- **Anchor preservation:** a side-by-side diff showing which figures, quotes, links and
+  citations a revision kept or removed, and whether anyone asked for each removal.
+- **Budgets:** how far each bounded loop is from its limit.
 
 | Agent | Does | Guarded by |
 | --- | --- | --- |

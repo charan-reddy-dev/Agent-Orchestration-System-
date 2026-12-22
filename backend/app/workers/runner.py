@@ -12,6 +12,7 @@ import logging
 import random
 import signal
 import threading
+import time
 import uuid
 from collections.abc import Callable
 from dataclasses import replace
@@ -57,6 +58,7 @@ from app.workers.jobs import Lease, StaleOwner
 from app.workers.maintenance import expire_overdue_waits, reap_exhausted_jobs, run_retention
 from app.workflow.context import RunContext
 from app.workflow.errors import RunStopped, StepFailed, TransientError
+from app.workflow.faults import injector_for, with_faults
 from app.workflow.graph import build_graph
 
 log = logging.getLogger("aos.worker")
@@ -113,25 +115,42 @@ def build_fetcher(settings: Settings) -> Fetcher:
 
 class Heartbeat(threading.Thread):
     """Extends the lease while a pass runs. On rejection, marks the context dead so the next
-    fenced write fails fast instead of doing more work for a run it no longer owns."""
+    fenced write fails fast instead of doing more work for a run it no longer owns. If renewals
+    keep failing (database unreachable) until the lease would have expired, another worker may
+    already own the run: the context is marked dead too, so the pass stops before spending more
+    model or search budget on work that will be discarded (ADR 0035)."""
 
-    def __init__(self, ctx: RunContext) -> None:
+    def __init__(self, ctx: RunContext, clock: Callable[[], float] = time.monotonic) -> None:
         super().__init__(daemon=True, name=f"heartbeat-{ctx.run_id}")
         self.ctx = ctx
         self.stop = threading.Event()
+        self.clock = clock
+        self.failures = 0
 
     def run(self) -> None:
         interval = self.ctx.settings.worker_heartbeat_seconds
+        last_renewed = self.clock()
         while not self.stop.wait(interval):
             try:
                 jobs.heartbeat(self.ctx.sm, self.ctx.lease, self.ctx.settings.worker_lease_seconds)
                 mark_alive(self.ctx.settings)
+                last_renewed, self.failures = self.clock(), 0
             except StaleOwner:
                 log.warning("lease lost", extra={"run_id": str(self.ctx.run_id)})
                 self.ctx.alive.clear()
                 return
             except Exception:
-                log.exception("heartbeat error", extra={"run_id": str(self.ctx.run_id)})
+                self.failures += 1
+                log.exception(
+                    "heartbeat error", extra={"run_id": str(self.ctx.run_id), "failures": self.failures}
+                )
+                if self.clock() - last_renewed >= self.ctx.settings.worker_lease_seconds:
+                    log.error(
+                        "lease could not be renewed before it expired; stopping this pass",
+                        extra={"run_id": str(self.ctx.run_id), "failures": self.failures},
+                    )
+                    self.ctx.alive.clear()
+                    return
 
 
 def _load_context(
@@ -187,6 +206,8 @@ def process_one(
         if agent_factory
         else build_agents(settings, ctx, llm, fallback=settings.llm_fallback)
     )
+    if settings.faults and settings.env != "prod":
+        ctx.agents = with_faults(ctx.agents, injector_for(settings.faults))
     ctx.search = BreakerSearch(MeteredSearch(ctx.search, ctx.meter), settings)
     heartbeat = Heartbeat(ctx)
     heartbeat.start()

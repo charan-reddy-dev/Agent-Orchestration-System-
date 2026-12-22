@@ -37,6 +37,12 @@ export function createQueryClient(navigate?: (url: string) => void): QueryClient
           failureCount < 2 && !(error instanceof ApiError && error.status >= 400 && error.status < 500),
         refetchOnWindowFocus: true,
       },
+      mutations: {
+        // Offline, a decision or upload fails at once with "Could not reach the server" instead
+        // of waiting paused (a disabled button with no explanation) and being sent later,
+        // when the person may no longer intend it. Queries still pause and resume (ADR 0035).
+        networkMode: "always",
+      },
     },
   });
 }

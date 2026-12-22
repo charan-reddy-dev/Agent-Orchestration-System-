@@ -38,14 +38,21 @@ export function Card({
   actions,
   children,
   className = "",
+  scrollable = false,
 }: {
   title?: ReactNode;
   actions?: ReactNode;
   children: ReactNode;
   className?: string;
+  /** The card scrolls on its own (a max-height): keyboard users must be able to reach it. */
+  scrollable?: boolean;
 }) {
   return (
-    <section className={`card ${className}`}>
+    <section
+      className={`card ${className}`}
+      tabIndex={scrollable ? 0 : undefined}
+      aria-label={scrollable && typeof title === "string" ? title : undefined}
+    >
       {(title || actions) && (
         <header className="card-header">
           {title && <h2>{title}</h2>}

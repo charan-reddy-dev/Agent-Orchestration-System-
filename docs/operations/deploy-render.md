@@ -282,6 +282,47 @@ Production refuses `AOS_SIGNUP_MODE=open` with model agents. The free blueprint 
 
 To return to demo agents, delete the key variable and deploy again.
 
+## Database expired
+
+**Symptom.** The service URL shows only Render's "waking up" page, and the deploy log ends with:
+
+```text
+sqlalchemy.exc.OperationalError: (psycopg.OperationalError) failed to resolve host 'dpg-…-a': [Errno -2] Name or service not known
+==> No open ports detected, continuing to scan...
+```
+
+Builds from [ADR 0035](../decisions/0035-resilient-startup-inspector-and-faults.md) onwards still
+open the port. The page shows a banner *"The service is degraded: its database is unavailable
+(dns_unresolved)"*, and `GET /readyz` and `GET /api/v1/status` return
+`"reason": "dns_unresolved"`.
+
+**Cause.** `render.free.yaml` creates a *free* Render Postgres, and Render deletes free databases
+after 30 days. The service still points `AOS_DATABASE_URL` at the deleted database's private host
+name. The data in it is gone. Render may keep a recovery window for paid plans only; check the
+database's page in the Dashboard.
+
+**Fix:** pick one option, then redeploy.
+
+| Option | Lasts | Steps |
+| --- | --- | --- |
+| **A. External free Postgres** (Neon, Supabase, Aiven…), recommended for a demo that must last | Does not expire on that provider's free tier (check its terms) | 1. Create a Postgres 15+ database in region `ap-southeast-1` (Singapore) or the nearest one. 2. Copy its connection string with `sslmode=require`, e.g. `postgresql://user:pass@ep-xxx.ap-southeast-1.aws.neon.tech/aos?sslmode=require`. 3. Render Dashboard → **aos-web** → **Environment** → edit `AOS_DATABASE_URL` → paste → **Save, rebuild and deploy**. |
+| **B. New free Render Postgres** | Deleted again after 30 days | 1. Dashboard → **New → Postgres** → name `aos-db`, plan **Free**, region **Singapore**, version 17. 2. Copy the **Internal Database URL**. 3. **aos-web** → **Environment** → set `AOS_DATABASE_URL` to it → **Save, rebuild and deploy**. |
+| **C. Paid Render Postgres** (`render.hybrid.yaml`) | As long as the subscription | Create the Blueprint from `render.hybrid.yaml`, or create a `basic-256mb` database as in B. Needs a card. |
+
+On start-up the service migrates the empty database (`--migrate`), seeds nothing secret, and
+starts the worker. If the old service was left in degraded mode, it heals itself within 30 s once
+`AOS_DATABASE_URL` works, with no restart needed.
+
+**Verify** (commands as in [section 4](#4-verify-the-deployment)):
+
+```powershell
+curl.exe -s https://aos-web-8b4t.onrender.com/api/v1/status   # "status":"ok","database":{"ok":true,...}
+curl.exe -s -o NUL -w "%{http_code}\n" https://aos-web-8b4t.onrender.com/readyz   # 200
+```
+
+Then sign in once as a platform admin (`AOS_PLATFORM_ADMIN_EMAILS`). The new database starts
+empty: the access list, workspaces and runs from the old one are not recovered.
+
 ## Known limitations of this deployment
 
 - `render.yaml` needs paid instance types for the worker and the pre-deploy command;

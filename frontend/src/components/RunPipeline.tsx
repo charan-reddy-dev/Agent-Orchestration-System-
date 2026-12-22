@@ -128,6 +128,7 @@ export function RunPipeline({ run, events, usage }: { run: RunDetail; events: Ru
           const llm = lines.find((l) => l.kind === "llm");
           const search = lines.find((l) => l.kind === "search");
           const tokens = llm ? llm.input_tokens + llm.output_tokens : 0;
+          const cost = lines.reduce((sum, l) => sum + Number(l.actual ?? l.estimated ?? 0), 0);
           return (
             <li key={stage.id} className={`pipe-node pipe-${f.status}${stage.human ? " pipe-human" : ""}`}>
               <button
@@ -149,6 +150,7 @@ export function RunPipeline({ run, events, usage }: { run: RunDetail; events: Ru
                   {tokens > 0 && <span>{tokens.toLocaleString()} tokens</span>}
                   {llm?.latency_ms ? <span>model {formatDuration(llm.latency_ms)}</span> : null}
                   {search && <span>{search.calls} search{search.calls === 1 ? "" : "es"}</span>}
+                  {cost > 0 && <span title="Estimated until reconciled with the provider">${cost.toFixed(4)}</span>}
                   {stage.id === "report_gate" && revisions > 0 && (
                     <span>{revisions} revision request{revisions === 1 ? "" : "s"}</span>
                   )}

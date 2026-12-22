@@ -69,7 +69,9 @@ an `X-Request-ID` header. Search the JSON logs for that ID to find the server-si
 | Symptom | Fix |
 | --- | --- |
 | Uploads fail in the container with a permission error | Use the root `Dockerfile` image, where `/srv/data/objects` is owned by the non-root `aos` user (uid 10001). Mount any volume with the same ownership. |
-| Render health check fails | `/readyz` must return 200 within 5 s. Usually the pre-deploy migration failed: read the deploy log. |
+| Render health check fails | `render.yaml` (web + worker): `/readyz` must return 200 within 5 s. Usually the pre-deploy migration failed: read the deploy log. The single-process blueprints check `/healthz` ([ADR 0035](decisions/0035-resilient-startup-inspector-and-faults.md)). |
+| The site shows only Render's "waking up" page, or a banner *"The service is degraded: its database is unavailable (dns_unresolved)"* | The free Render database was deleted after 30 days. Follow [deploy-render.md, *Database expired*](operations/deploy-render.md#database-expired). `GET /api/v1/status` names the reason: `dns_unresolved`, `connection_refused`, `timeout`, `auth_failed` or `database_missing`. |
+| A page says *"The server took too long to answer"* or *"starting up or temporarily unavailable"* | The free web service was asleep or restarting. Wait a minute and retry. Requests time out after 30 s, or 150 s for model calls and uploads, instead of spinning forever. |
 | A container shows **unhealthy** in Docker | Run `docker exec <container> python -m app.healthcheck`: it names the role that failed. A worker is unhealthy when its loop has not turned for two minutes: a stuck pass, or still waiting at start-up for the database or its migration; read its log. |
 | Start-up fails: `AOS_SEARCH_PROVIDER=corpus needs corpus documents …` | The offline corpus lives in `eval/corpus/v1`, which the production image does not include | Use `AOS_SEARCH_PROVIDER=fake` or `tavily` in the image; the corpus is for local evaluation runs. |
 | Render worker restarts in a loop | It should wait, not crash. Check `AOS_DATABASE_URL` in the shared env group and the log lines above. |

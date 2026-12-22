@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { api, ApiError, download, saveBlob, setCsrfToken } from "./client";
+import { api, ApiError, download, saveBlob, setCsrfToken, SLOW_TIMEOUT_MS } from "./client";
 import { beginSignOut, signInPath } from "./session";
 import type {
   AccessEntry,
@@ -27,6 +27,8 @@ import type {
   PlatformOverview,
   ReportBody,
   ReviewRound,
+  RunInspector,
+  ServiceStatus,
   Role,
   RunDetail,
   RunEvent,
@@ -370,7 +372,7 @@ export function useRemoveAiEngine(workspaceId: string) {
 export function useTestAiEngine(workspaceId: string) {
   return useMutation({
     mutationFn: (body: { provider?: AiProviderId; model?: string; api_key?: string }) =>
-      api<AiEngineTest>(`/api/v1/workspaces/${workspaceId}/ai-config/test`, { method: "POST", body }),
+      api<AiEngineTest>(`/api/v1/workspaces/${workspaceId}/ai-config/test`, { method: "POST", body, timeoutMs: SLOW_TIMEOUT_MS }),
     meta: { error: "Could not test the engine" },
   });
 }
@@ -378,7 +380,11 @@ export function useTestAiEngine(workspaceId: string) {
 export function useStyleRewrite(workspaceId: string) {
   return useMutation({
     mutationFn: (input: StyleSourceInput & { persona: StylePersona; engine?: "auto" | "rules" }) =>
-      api<StyleRewrite>(`/api/v1/workspaces/${workspaceId}/style/rewrite`, { method: "POST", body: input }),
+      api<StyleRewrite>(`/api/v1/workspaces/${workspaceId}/style/rewrite`, {
+        method: "POST",
+        body: input,
+        timeoutMs: SLOW_TIMEOUT_MS,
+      }),
     meta: { error: "Could not rewrite the text" },
   });
 }
@@ -401,7 +407,7 @@ export function useReindexUploads(workspaceId: string) {
     mutationFn: () =>
       api<{ documents: number; passages_before: number; passages_after: number }>(
         `/api/v1/workspaces/${workspaceId}/uploads/reindex`,
-        { method: "POST", body: {} },
+        { method: "POST", body: {}, timeoutMs: SLOW_TIMEOUT_MS },
       ),
     onSuccess: () => client.invalidateQueries({ queryKey: ["uploads", workspaceId] }),
     meta: { error: "Could not re-index the documents" },
@@ -437,6 +443,25 @@ export function useReviews(runId: string, enabled: boolean) {
     queryKey: ["reviews", runId],
     queryFn: () => api<ReviewRound[]>(`/api/v1/runs/${runId}/reviews`),
     enabled,
+  });
+}
+
+export function useRunInspector(runId: string, enabled = true) {
+  return useQuery({
+    queryKey: ["inspector", runId],
+    queryFn: ({ signal }) => api<RunInspector>(`/api/v1/runs/${runId}/inspector`, { signal }),
+    enabled,
+  });
+}
+
+/** Public service status (ADR 0035): polled slowly while healthy, every few seconds while the
+ *  database is unavailable, so the banner clears on its own once the service recovers. */
+export function useServiceStatus() {
+  return useQuery({
+    queryKey: ["service-status"],
+    queryFn: ({ signal }) => api<ServiceStatus>("/api/v1/status", { signal, timeoutMs: 10_000 }),
+    refetchInterval: (query) => (query.state.data?.status === "degraded" || query.state.error ? 10_000 : 60_000),
+    retry: false,
   });
 }
 
@@ -572,6 +597,20 @@ export function useRunAction(runId: string, action: "cancel" | "retry") {
 
 export type StreamStatus = "connecting" | "live" | "reconnecting" | "ended";
 
+/** One SSE frame as a run event, or null if it is not one: a malformed frame (a proxy's
+ *  error page, a truncated message) is dropped rather than crashing the page. */
+export function parseRunEvent(data: string): RunEvent | null {
+  try {
+    const value = JSON.parse(data) as Partial<RunEvent> | null;
+    if (value && typeof value.id === "number" && typeof value.type === "string" && typeof value.created_at === "string") {
+      return { ...value, payload: value.payload && typeof value.payload === "object" ? value.payload : {} } as RunEvent;
+    }
+  } catch {
+    // fall through
+  }
+  return null;
+}
+
 const EVIDENCE_EVENTS = new Set(["source_collected", "source_failed", "task_completed"]);
 
 /** Live run timeline over server-sent events. EventSource reconnects automatically and
@@ -599,6 +638,7 @@ export function useRunEvents(runId: string, epoch = 0): { events: RunEvent[]; st
           void client.invalidateQueries({ queryKey: keys.run(runId) });
           void client.invalidateQueries({ queryKey: ["usage", runId] });
           void client.invalidateQueries({ queryKey: ["reviews", runId] });
+          void client.invalidateQueries({ queryKey: ["inspector", runId] });
         }
         if (pending.has("evidence")) {
           void client.invalidateQueries({ queryKey: keys.evidence(runId) });
@@ -612,8 +652,8 @@ export function useRunEvents(runId: string, epoch = 0): { events: RunEvent[]; st
     source.onopen = () => setStatus("live");
     source.onerror = () => setStatus(source.readyState === EventSource.CLOSED ? "ended" : "reconnecting");
     source.addEventListener("run_event", (message) => {
-      const event = JSON.parse((message as MessageEvent<string>).data) as RunEvent;
-      if (seen.current.has(event.id)) return;
+      const event = parseRunEvent((message as MessageEvent<string>).data);
+      if (event === null || seen.current.has(event.id)) return;
       seen.current.add(event.id);
       setEvents((current) => [...current, event]);
       refresh(EVIDENCE_EVENTS.has(event.type) ? "evidence" : "run");

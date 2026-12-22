@@ -1,13 +1,17 @@
 import hmac
 import os
+import threading
+import time
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Header, Query, Request
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
+from sqlalchemy.orm import Session
 
 from app.auth.deps import AppSettings, DbSession
 from app.db import schema_state
+from app.db.availability import Diagnosis, boot_state
 from app.errors import AppError, NotFound, Unauthenticated
 from app.observability.metrics import http_metrics, workflow_metrics
 from app.services.ratelimit import client_address
@@ -102,14 +106,72 @@ def network_check(
 def readyz(db: DbSession) -> HealthResponse:
     """Readiness: the database is reachable *and* its schema is one this code can run on: the
     code's head revision, or a newer revision that declares this code compatible (ADR 0020).
-    A deploy whose migrations did not run must not receive traffic (Render health check)."""
+    A deploy whose migrations did not run must not receive traffic (Render health check).
+    A 503 names a reason code and a hint, never the host or credentials (ADR 0035)."""
+    diagnosis = database_diagnosis(db)
+    if diagnosis is not None:
+        schema = diagnosis.reason in ("schema_behind", "schema_incompatible")
+        raise NotReady(
+            diagnosis.hint if schema else "Database unavailable or not migrated",
+            details={"reason": diagnosis.reason, "hint": diagnosis.hint},
+        )
+    return HealthResponse(status="ok")
+
+
+def database_diagnosis(db: Session) -> Diagnosis | None:
+    """None when the database is usable by this build; otherwise why not."""
+    if (degraded := boot_state.degraded) is not None:
+        return degraded
     try:
         status = schema_state.schema_status(db)
     except Exception as exc:
-        raise NotReady("Database unavailable or not migrated") from exc
-    if not status.compatible:
-        raise NotReady(status.reason)
-    return HealthResponse(status="ok")
+        db.rollback()
+        return Diagnosis.from_exception(exc)
+    if status.compatible:
+        return None
+    behind = status.current <= schema_state.known_revisions()
+    return Diagnosis("schema_behind" if behind else "schema_incompatible", status.reason)
+
+
+class DatabaseStatus(BaseModel):
+    ok: bool
+    reason: str | None = None
+    hint: str | None = None
+
+
+class StatusResponse(BaseModel):
+    status: Literal["ok", "degraded"]
+    version: str
+    commit: str | None
+    database: DatabaseStatus
+
+
+_STATUS_CACHE_SECONDS = 5.0
+_status_cache: tuple[float, StatusResponse] | None = None
+_status_lock = threading.Lock()
+
+
+@router.get("/api/v1/status", response_model=StatusResponse)
+def service_status(db: DbSession) -> StatusResponse:
+    """Public service status for the SPA's degraded-mode page: whether the database is usable
+    and, if not, a reason code and an operator hint. No secrets, hosts or user data. Cached
+    for a few seconds so a page polling it cannot load the database."""
+    global _status_cache
+    with _status_lock:
+        now = time.monotonic()
+        if _status_cache is not None and now - _status_cache[0] < _STATUS_CACHE_SECONDS:
+            return _status_cache[1]
+        diagnosis = database_diagnosis(db)
+        response = StatusResponse(
+            status="ok" if diagnosis is None else "degraded",
+            version=__version__,
+            commit=build_commit(),
+            database=DatabaseStatus(ok=True)
+            if diagnosis is None
+            else DatabaseStatus(ok=False, reason=diagnosis.reason, hint=diagnosis.hint),
+        )
+        _status_cache = (now, response)
+        return response
 
 
 @router.get("/metrics", include_in_schema=False, response_class=PlainTextResponse)

@@ -30,7 +30,9 @@ services:
     dockerfilePath: ./Dockerfile
     dockerContext: .
     dockerCommand: python -m app.serve --migrate --with-worker
-    healthCheckPath: /readyz
+    # Liveness, not readiness: if the database is unreachable the service still answers with a
+    # status page naming the reason (ADR 0035); /readyz and /api/v1/status report the database.
+    healthCheckPath: /healthz
     autoDeployTrigger: checksPass
     envVars:
       - key: AOS_ENV

@@ -152,6 +152,7 @@ All four agents are LLM-backed when `AOS_AGENT_MODE=llm`; fakes are the default.
 
 - [User guide](user-guide.md) (illustrated) · [Troubleshooting](troubleshooting.md) ·
   [Demonstration script](demo/demo-script.md) (5-minute viva path and full walkthrough)
+- [Intentional behaviours](intentional-features.md): what looks odd but is deliberate, with the ADR for each
 - [Release notes v1.0.0 (draft)](release-notes-v1.0.0.md) · [GitHub repository settings](github-settings.md)
 
 ## Final report
@@ -217,6 +218,7 @@ All four agents are LLM-backed when `AOS_AGENT_MODE=llm`; fakes are the default.
 | [0032](decisions/0032-rate-limits-never-fail-a-run.md) | Model rotation on 429/5xx/timeouts, two requests per key, retried tasks reuse passages, quoted-findings fallback | Accepted |
 | [0033](decisions/0033-relevant-sources-and-whole-uploads.md) | Relevance filter and adult-content block on open search; official documentation directory; every uploaded passage reaches the writer | Accepted |
 | [0034](decisions/0034-personal-workspaces-and-report-revisions.md) | Personal workspace with sample briefs at first sign-in; self-serve workspaces; report revision requests; admin console; live agent pipeline | Accepted |
+| [0035](decisions/0035-resilient-startup-inspector-and-faults.md) | Degraded-mode start-up instead of a crash loop when the database is gone; run inspector (trace, critic, fidelity, anchor preservation, budgets); `AOS_FAULTS`; SPA timeouts, error boundary, offline banner | Accepted |
 
 ## Session handoff
 

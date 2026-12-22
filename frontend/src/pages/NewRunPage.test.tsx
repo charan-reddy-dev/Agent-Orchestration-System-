@@ -4,7 +4,7 @@ import { Outlet } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 
 import { renderRoutes } from "../test/utils";
-import { NewRunPage } from "./NewRunPage";
+import { briefProblems, NewRunPage } from "./NewRunPage";
 
 const WS = "11111111-1111-1111-1111-111111111111";
 const routes = [
@@ -61,5 +61,56 @@ describe("NewRunPage", () => {
     const [firstKey, secondKey] = requests.map((r) => r.headers["Idempotency-Key"]);
     expect(firstKey).toMatch(/^[0-9a-f-]{36}$/);
     expect(secondKey).toBe(firstKey);
+  });
+
+  it("says what is wrong next to each field once it has been left", async () => {
+    const user = userEvent.setup();
+    renderRoutes(routes, `/w/${WS}/new`);
+    expect(screen.queryByRole("alert")).toBeNull(); // nothing before the person has typed anything
+
+    const topic = screen.getByLabelText("Topic");
+    await user.type(topic, "   ab  ");
+    await user.tab();
+    expect(topic).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByText("Enter at least 5 characters (spaces don't count).")).toBeInTheDocument();
+
+    await user.click(screen.getByLabelText("Intended audience"));
+    await user.tab();
+    expect(screen.getByText("Say who the report is for.")).toBeInTheDocument();
+
+    await user.click(screen.getByLabelText("Public web"));
+    await user.click(screen.getByLabelText("Vendor documentation"));
+    expect(screen.getByText("Choose at least one source type.")).toBeInTheDocument();
+
+    const budget = screen.getByLabelText("Budget ceiling (USD, estimated)");
+    await user.clear(budget);
+    await user.type(budget, "500");
+    await user.tab();
+    expect(screen.getByText("Between 0.01 and 50 USD.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Submit brief" })).toBeDisabled();
+
+    await user.clear(topic);
+    await user.type(topic, "Compare search tools");
+    expect(screen.queryByText("Enter at least 5 characters (spaces don't count).")).toBeNull();
+  });
+
+  it("checks the same limits as the server", () => {
+    const ok = {
+      topic: "Valid topic",
+      audience: "Ops",
+      filledQuestions: ["q"],
+      sourceTypes: ["public_web" as const],
+      budget: "2.00",
+      maxTasks: 6,
+      deadline: 60,
+    };
+    expect(briefProblems(ok)).toEqual({});
+    expect(Object.keys(briefProblems({ ...ok, topic: "\t  x  ", budget: "0", maxTasks: 13, deadline: 4 })).sort()).toEqual([
+      "budget",
+      "deadline",
+      "maxTasks",
+      "topic",
+    ]);
+    expect(briefProblems({ ...ok, budget: "abc" }).budget).toBeDefined();
   });
 });

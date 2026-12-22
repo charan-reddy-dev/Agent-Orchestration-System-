@@ -23,6 +23,9 @@ PUBLIC_ROUTES = {
     ("GET", "/api/v1/auth/callback"),
     ("GET", "/api/v1/auth/config"),
     ("POST", "/api/v1/access-requests"),
+    # Service status for the degraded-mode banner (ADR 0035): it must work before sign-in and
+    # names only a database reason code and an operator hint, no user or workspace data.
+    ("GET", "/api/v1/status"),
 }
 UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}
 

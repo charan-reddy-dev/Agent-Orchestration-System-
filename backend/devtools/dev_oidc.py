@@ -147,6 +147,7 @@ def create_dev_issuer(
         )
         return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <title>Dev sign-in</title><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
 <style>body{{font-family:system-ui,sans-serif;background:#f6f8fa;margin:0}}
 main{{max-width:28rem;margin:4rem auto;background:#fff;border:1px solid #d1d9e0;border-radius:12px;padding:2rem}}
 p.warn{{background:#fff8c5;padding:.5rem .75rem;border-radius:6px}}

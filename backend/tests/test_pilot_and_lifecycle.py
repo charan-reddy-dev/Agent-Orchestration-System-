@@ -63,6 +63,7 @@ def test_safe_production_settings_are_accepted() -> None:
         ({"platform_admin_emails": ""}, "AOS_PLATFORM_ADMIN_EMAILS"),
         ({"signup_mode": "open", "agent_mode": "llm"}, "AOS_SIGNUP_MODE"),
         ({"crash_at": "after_research"}, "AOS_CRASH_AT"),
+        ({"faults": "provider_timeout@writer"}, "AOS_FAULTS"),
     ],
 )
 def test_unsafe_production_settings_refuse_to_start(override: dict[str, Any], message: str) -> None:
