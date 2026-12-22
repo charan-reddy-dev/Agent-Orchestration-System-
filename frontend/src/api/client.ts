@@ -28,7 +28,28 @@ type RequestOptions = {
   form?: FormData;
   headers?: Record<string, string>;
   signal?: AbortSignal;
+  /** Give up after this long, so a hung or sleeping server never leaves a spinner forever. */
+  timeoutMs?: number;
 };
+
+/** Ordinary API calls; calls that wait on a model or an upload pass a longer timeout. */
+export const DEFAULT_TIMEOUT_MS = 30_000;
+export const SLOW_TIMEOUT_MS = 150_000;
+
+const GATEWAY_STATUSES = new Set([502, 503, 504]);
+
+function timeoutError(): ApiError {
+  return new ApiError(0, "timeout", "The server took too long to answer. Check your connection and try again.", null);
+}
+
+function unavailableError(status: number, requestId: string | null): ApiError {
+  return new ApiError(
+    status,
+    "server_unavailable",
+    "The service is starting up or temporarily unavailable. Try again in a minute.",
+    requestId,
+  );
+}
 
 export async function api<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const method = options.method ?? "GET";
@@ -39,8 +60,11 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
   if (method !== "GET" && csrfToken) {
     headers["X-CSRF-Token"] = csrfToken;
   }
+  const timeout = AbortSignal.timeout(options.timeoutMs ?? (options.form ? SLOW_TIMEOUT_MS : DEFAULT_TIMEOUT_MS));
+  const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
 
   let response: Response;
+  let text: string;
   try {
     response = await fetch(path, {
       method,
@@ -48,9 +72,13 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
       credentials: "same-origin",
       // FormData sets its own multipart Content-Type with the boundary.
       body: options.form ?? (options.body === undefined ? undefined : JSON.stringify(options.body)),
-      signal: options.signal,
+      signal,
     });
+    text = response.status === 204 ? "" : await response.text();
   } catch (error) {
+    if (timeout.aborted && !options.signal?.aborted) {
+      throw timeoutError();
+    }
     if (error instanceof DOMException && error.name === "AbortError") {
       throw error;
     }
@@ -60,18 +88,24 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
   if (response.status === 204) {
     return undefined as T;
   }
-  const text = await response.text();
   let data: unknown = null;
   if (text) {
     try {
       data = JSON.parse(text);
     } catch {
+      // A platform proxy's HTML page (a sleeping or restarting service) rather than the API.
+      if (GATEWAY_STATUSES.has(response.status)) {
+        throw unavailableError(response.status, response.headers.get("x-request-id"));
+      }
       throw new ApiError(response.status, "invalid_response", "The server returned an invalid response.", null);
     }
   }
   if (!response.ok) {
     const error = (data as { error?: { code?: string; message?: string; request_id?: string; details?: unknown } })
       ?.error;
+    if (!error && GATEWAY_STATUSES.has(response.status)) {
+      throw unavailableError(response.status, response.headers.get("x-request-id"));
+    }
     throw new ApiError(
       response.status,
       error?.code ?? "http_error",
@@ -95,8 +129,14 @@ export async function download(path: string): Promise<Download> {
   if (csrfToken) headers["X-CSRF-Token"] = csrfToken;
   let response: Response;
   try {
-    response = await fetch(path, { method: "POST", headers, credentials: "same-origin" });
-  } catch {
+    response = await fetch(path, {
+      method: "POST",
+      headers,
+      credentials: "same-origin",
+      signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
+    });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "TimeoutError") throw timeoutError();
     throw new ApiError(0, "network_error", "Could not reach the server.", null);
   }
   if (!response.ok) {

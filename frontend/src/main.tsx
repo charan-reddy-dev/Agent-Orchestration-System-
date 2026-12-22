@@ -4,6 +4,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "react-router/dom";
 
 import { createQueryClient } from "./api/queryClient";
+import { ErrorBoundary, ServiceBanner } from "./components/Resilience";
 import { Toaster } from "./components/toast";
 import { router } from "./router";
 import { applyTheme, storedTheme } from "./theme";
@@ -20,7 +21,10 @@ if (!rootElement) {
 createRoot(rootElement).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
+      <ServiceBanner />
+      <ErrorBoundary>
+        <RouterProvider router={router} />
+      </ErrorBoundary>
       <Toaster />
     </QueryClientProvider>
   </StrictMode>,

@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { Link, useNavigate, useOutletContext, useParams } from "react-router";
 
 import {
@@ -45,7 +45,12 @@ import {
   STATE_LABELS,
 } from "../format";
 
-type Tab = "report" | "plan" | "evidence";
+// Loaded when its tab is first opened, so the run page itself stays small.
+const RunInspector = lazy(() => import("../components/RunInspector").then((m) => ({ default: m.RunInspector })));
+
+type Tab = "report" | "plan" | "evidence" | "inspector";
+
+const TAB_LABELS: Record<Tab, string> = { report: "Report", plan: "Plan", evidence: "Evidence", inspector: "Inspector" };
 
 export function RunPage() {
   const { runId = "" } = useParams();
@@ -101,7 +106,7 @@ export function RunPage() {
         <div className="stack">
           <DecisionPanel run={detail} role={role} />
           <div className="tabs" role="tablist" aria-label="Run artifacts">
-            {(["report", "plan", "evidence"] as Tab[]).map((name) => (
+            {(["report", "plan", "evidence", "inspector"] as Tab[]).map((name) => (
               <button
                 key={name}
                 role="tab"
@@ -110,7 +115,7 @@ export function RunPage() {
                 className={activeTab === name ? "tab active" : "tab"}
                 onClick={() => setTab(name)}
               >
-                {name === "report" ? "Report" : name === "plan" ? "Plan" : "Evidence"}
+                {TAB_LABELS[name]}
                 {name === "report" && detail.report && <span className="tab-meta">v{detail.report.version}</span>}
                 {name === "plan" && detail.plan && <span className="tab-meta">v{detail.plan.version}</span>}
               </button>
@@ -119,6 +124,11 @@ export function RunPage() {
           {activeTab === "plan" && <PlanView run={detail} role={role} />}
           {activeTab === "report" && <ReportView run={detail} />}
           {activeTab === "evidence" && <EvidenceList runId={detail.id} />}
+          {activeTab === "inspector" && (
+            <Suspense fallback={<Spinner label="Loading the inspector?" />}>
+              <RunInspector runId={detail.id} />
+            </Suspense>
+          )}
         </div>
         <div className="stack side">
           <CostCard runId={detail.id} />
@@ -832,6 +842,7 @@ function Timeline({ events, status, terminal }: { events: RunEvent[]; status: st
     <Card
       className="timeline-card"
       title="Timeline"
+      scrollable
       actions={
         <span className="small muted" data-testid="stream-status">
           <span className={`dot dot-${status === "live" ? "ok" : status === "ended" ? "idle" : "checking"}`} aria-hidden="true" />

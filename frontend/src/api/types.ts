@@ -440,3 +440,71 @@ export type PlatformOverview = {
   }[];
   model_window_days: number;
 };
+
+/** GET /api/v1/status: public service status for the degraded-mode banner (ADR 0035). */
+export type ServiceStatus = {
+  status: "ok" | "degraded";
+  version: string;
+  commit: string | null;
+  database: { ok: boolean; reason: string | null; hint: string | null };
+};
+
+export type AnchorKind = "number" | "quote" | "link" | "citation";
+
+export type AnchorChange = {
+  kind: AnchorKind;
+  value: string;
+  claim_ids: string[];
+  requested: boolean;
+  requested_by: string | null;
+};
+
+/** GET /api/v1/runs/{id}/inspector (ADR 0035). */
+export type RunInspector = {
+  run_id: string;
+  state: string;
+  state_durations_ms: Record<string, number>;
+  steps: {
+    step: string;
+    kind: "llm" | "search";
+    calls: number;
+    input_tokens: number;
+    output_tokens: number;
+    latency_ms: number;
+    estimated_cost: string;
+    actual_cost: string | null;
+  }[];
+  retries: { at: string; attempt: number; delay_seconds: number; reason: string; circuit_open: boolean }[];
+  failures: { at: string; step: string; reason: string }[];
+  critic: {
+    report_version: number;
+    review_round: number;
+    outcome: string;
+    next: string;
+    at: string;
+    reasons: { severity: Severity; category: string; source: string; claim_ids: string[]; requested_action: string }[];
+  }[];
+  versions: {
+    version: number;
+    claims: number;
+    citations: number;
+    citation_validity: number;
+    numeric_fidelity: number | null;
+    lexical_support: number | null;
+    findings: Partial<Record<Severity, number>>;
+    review_outcome: string | null;
+    score: number;
+    text: string[];
+  }[];
+  diffs: {
+    from_version: number;
+    to_version: number;
+    preserved: number;
+    total_before: number;
+    preservation: number;
+    removed: AnchorChange[];
+    added: AnchorChange[];
+    unrequested_removals: number;
+  }[];
+  budgets: { name: string; used: number; limit: number; unit: string }[];
+};

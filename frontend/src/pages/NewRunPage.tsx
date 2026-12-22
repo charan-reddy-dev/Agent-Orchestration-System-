@@ -18,6 +18,40 @@ const splitList = (value: string): string[] =>
     .map((item) => item.trim().toLowerCase())
     .filter(Boolean);
 
+type Field = "topic" | "audience" | "questions" | "sourceTypes" | "budget" | "maxTasks" | "deadline";
+
+/** The server's brief rules (app/contracts/brief.py), checked as the person types, so a field
+ *  says what is wrong next to it instead of after a round trip. The server still validates. */
+export function briefProblems(input: {
+  topic: string;
+  audience: string;
+  filledQuestions: string[];
+  sourceTypes: SourceType[];
+  budget: string;
+  maxTasks: number;
+  deadline: number;
+}): Partial<Record<Field, string>> {
+  const problems: Partial<Record<Field, string>> = {};
+  if (input.topic.trim().length < 5) problems.topic = "Enter at least 5 characters (spaces don't count).";
+  if (!input.audience.trim()) problems.audience = "Say who the report is for.";
+  if (input.filledQuestions.length === 0) problems.questions = "Add at least one research question.";
+  if (input.sourceTypes.length === 0) problems.sourceTypes = "Choose at least one source type.";
+  const budget = Number(input.budget);
+  if (!Number.isFinite(budget) || budget < 0.01 || budget > 50) problems.budget = "Between 0.01 and 50 USD.";
+  if (!Number.isInteger(input.maxTasks) || input.maxTasks < 1 || input.maxTasks > 12) problems.maxTasks = "Between 1 and 12.";
+  if (!Number.isInteger(input.deadline) || input.deadline < 5 || input.deadline > 720) problems.deadline = "Between 5 and 720 minutes.";
+  return problems;
+}
+
+function FieldError({ id, message }: { id: string; message?: string }) {
+  if (!message) return null;
+  return (
+    <span id={id} className="field-error" role="alert">
+      {message}
+    </span>
+  );
+}
+
 export function NewRunPage() {
   useDocumentTitle("New brief");
   const { workspaceId = "" } = useParams();
@@ -37,8 +71,13 @@ export function NewRunPage() {
   const [maxTasks, setMaxTasks] = useState(6);
   const [deadline, setDeadline] = useState(60);
 
+  const [touched, setTouched] = useState<Set<Field>>(new Set());
+  const touch = (field: Field) => setTouched((current) => (current.has(field) ? current : new Set(current).add(field)));
+
   const filledQuestions = questions.map((q) => q.trim()).filter(Boolean);
-  const canSubmit = topic.trim().length >= 5 && audience.trim() && filledQuestions.length > 0 && sourceTypes.length > 0;
+  const problems = briefProblems({ topic, audience, filledQuestions, sourceTypes, budget, maxTasks, deadline });
+  const canSubmit = Object.keys(problems).length === 0;
+  const shown = (field: Field) => (touched.has(field) ? problems[field] : undefined);
 
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -82,13 +121,17 @@ export function NewRunPage() {
       <Card title="What should be researched?">
         <label className="field">
           <span>Topic</span>
-          <input value={topic} onChange={(e) => setTopic(e.target.value)} maxLength={300} required
+          <input value={topic} onChange={(e) => setTopic(e.target.value)} onBlur={() => touch("topic")} maxLength={300} required
+                 aria-invalid={Boolean(shown("topic"))} aria-describedby={shown("topic") ? "topic-error" : undefined}
                  placeholder="Compare self-hosted document search options for a 20-person team" />
+          <FieldError id="topic-error" message={shown("topic")} />
         </label>
         <label className="field">
           <span>Intended audience</span>
-          <input value={audience} onChange={(e) => setAudience(e.target.value)} maxLength={500} required
+          <input value={audience} onChange={(e) => setAudience(e.target.value)} onBlur={() => touch("audience")} maxLength={500} required
+                 aria-invalid={Boolean(shown("audience"))} aria-describedby={shown("audience") ? "audience-error" : undefined}
                  placeholder="Engineering manager choosing a tool" />
+          <FieldError id="audience-error" message={shown("audience")} />
         </label>
         <fieldset className="field">
           <legend>Research questions</legend>
@@ -99,6 +142,7 @@ export function NewRunPage() {
                 value={question}
                 maxLength={500}
                 onChange={(e) => setQuestions(questions.map((q, i) => (i === index ? e.target.value : q)))}
+                onBlur={() => touch("questions")}
                 placeholder="Which options document SSO support?"
               />
               {questions.length > 1 && (
@@ -109,6 +153,7 @@ export function NewRunPage() {
               )}
             </div>
           ))}
+          <FieldError id="questions-error" message={shown("questions")} />
           {questions.length < 10 && (
             <button type="button" className="btn btn-secondary" onClick={() => setQuestions([...questions, ""])}>
               Add question
@@ -126,14 +171,16 @@ export function NewRunPage() {
                 <input
                   type="checkbox"
                   checked={sourceTypes.includes(type.value)}
-                  onChange={(e) =>
-                    setSourceTypes(e.target.checked ? [...sourceTypes, type.value] : sourceTypes.filter((t) => t !== type.value))
-                  }
+                  onChange={(e) => {
+                    touch("sourceTypes");
+                    setSourceTypes(e.target.checked ? [...sourceTypes, type.value] : sourceTypes.filter((t) => t !== type.value));
+                  }}
                 />
                 {type.label}
               </label>
             ))}
           </div>
+          <FieldError id="sources-error" message={shown("sourceTypes")} />
         </fieldset>
         <div className="grid-2">
           <label className="field">
@@ -156,15 +203,21 @@ export function NewRunPage() {
         <div className="grid-3">
           <label className="field">
             <span>Budget ceiling (USD, estimated)</span>
-            <input type="number" min="0.01" max="50" step="0.01" value={budget} onChange={(e) => setBudget(e.target.value)} />
+            <input type="number" min="0.01" max="50" step="0.01" value={budget} onChange={(e) => setBudget(e.target.value)}
+                   onBlur={() => touch("budget")} aria-invalid={Boolean(shown("budget"))} />
+            <FieldError id="budget-error" message={shown("budget")} />
           </label>
           <label className="field">
             <span>Maximum tasks</span>
-            <input type="number" min={1} max={12} value={maxTasks} onChange={(e) => setMaxTasks(Number(e.target.value))} />
+            <input type="number" min={1} max={12} value={maxTasks} onChange={(e) => setMaxTasks(Number(e.target.value))}
+                   onBlur={() => touch("maxTasks")} aria-invalid={Boolean(shown("maxTasks"))} />
+            <FieldError id="tasks-error" message={shown("maxTasks")} />
           </label>
           <label className="field">
             <span>Deadline (minutes)</span>
-            <input type="number" min={5} max={720} value={deadline} onChange={(e) => setDeadline(Number(e.target.value))} />
+            <input type="number" min={5} max={720} value={deadline} onChange={(e) => setDeadline(Number(e.target.value))}
+                   onBlur={() => touch("deadline")} aria-invalid={Boolean(shown("deadline"))} />
+            <FieldError id="deadline-error" message={shown("deadline")} />
           </label>
         </div>
         <p className="small muted">
