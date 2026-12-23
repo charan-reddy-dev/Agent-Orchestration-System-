@@ -22,6 +22,25 @@ function render(path: string, mode: "invite" | "request" | "open", extra: MockRo
 }
 
 describe("SignInPage", () => {
+  it("pauses sign-in with an explanation while the database is unavailable", async () => {
+    render("/signin", "request", [
+      { path: "/health", body: { status: "ok" } },
+      {
+        path: "/api/v1/status",
+        body: {
+          status: "degraded",
+          version: "1.0.0",
+          commit: null,
+          database: { ok: false, reason: "dns_unresolved", hint: "The database host name does not resolve." },
+        },
+      },
+    ]);
+    expect(await screen.findByTestId("signin-degraded")).toHaveTextContent("Sign-in is paused");
+    expect(screen.getByRole("button", { name: "Continue with Google" })).toBeDisabled();
+    expect(screen.queryByRole("link", { name: "Continue with Google" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Request access" })).toBeNull();
+    expect(await screen.findByText("API available, database unavailable")).toBeInTheDocument();
+  });
   it("names the identity provider and keeps the page to return to", async () => {
     render("/signin?next=%2Fw%2Fabc%2Fruns", "invite");
     const button = await screen.findByRole("link", { name: "Continue with Google" });

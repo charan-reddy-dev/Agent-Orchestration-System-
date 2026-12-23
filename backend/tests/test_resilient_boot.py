@@ -207,17 +207,30 @@ def test_the_single_process_blueprints_keep_the_page_reachable_during_an_outage(
 
 
 def test_readyz_and_status_name_the_reason_while_degraded(client: TestClient) -> None:
+    """The degraded server must receive traffic whatever health-check path the platform uses
+    (Render kept `/readyz` from before the blueprint changed): 200, but never `"ok"`."""
     boot_state.set_degraded(Diagnosis.of("dns_unresolved"))
     ready = client.get("/readyz")
-    assert ready.status_code == 503
-    error = ready.json()["error"]
-    assert error["code"] == "not_ready" and error["details"]["reason"] == "dns_unresolved"
-    assert "30 days" in error["details"]["hint"]
+    assert ready.status_code == 200
+    body = ready.json()
+    assert body["status"] == "degraded" and body["database"]["reason"] == "dns_unresolved"
+    assert "30 days" in body["database"]["hint"]
 
     status = client.get("/api/v1/status").json()
     assert status["status"] == "degraded"
-    assert status["database"] == {"ok": False, "reason": "dns_unresolved", "hint": error["details"]["hint"]}
+    assert status["database"] == {"ok": False, "reason": "dns_unresolved", "hint": body["database"]["hint"]}
     assert client.get("/healthz").status_code == 200, "liveness keeps the page reachable"
+
+    boot_state.clear()
+    healthy = client.get("/readyz")
+    assert healthy.status_code in (200, 503) and healthy.json().get("status") != "degraded", (
+        "the exception ends with recovery"
+    )
+
+
+def test_readyz_is_plain_ok_when_healthy(client: TestClient, db: Session) -> None:
+    response = client.get("/readyz")
+    assert response.status_code == 200 and response.json() == {"status": "ok"}
 
 
 def test_status_is_ok_on_a_healthy_database(client: TestClient, db: Session) -> None:

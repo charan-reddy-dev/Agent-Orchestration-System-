@@ -102,12 +102,29 @@ def network_check(
     )
 
 
-@router.get("/readyz", response_model=HealthResponse)
-def readyz(db: DbSession) -> HealthResponse:
+class ReadinessResponse(BaseModel):
+    status: Literal["ok", "degraded"]
+    # Present only while the single-process server serves its degraded page.
+    database: dict[str, str] | None = None
+
+
+@router.get("/readyz", response_model=ReadinessResponse, response_model_exclude_none=True)
+def readyz(db: DbSession) -> ReadinessResponse:
     """Readiness: the database is reachable *and* its schema is one this code can run on: the
     code's head revision, or a newer revision that declares this code compatible (ADR 0020).
     A deploy whose migrations did not run must not receive traffic (Render health check).
-    A 503 names a reason code and a hint, never the host or credentials (ADR 0035)."""
+    A 503 names a reason code and a hint, never the host or credentials (ADR 0035).
+
+    One exception (ADR 0035, amended): when `app.serve --migrate` could not reach the database
+    at start-up, the process has already chosen to serve a page that explains the outage and
+    heals itself once the database answers. It must receive traffic, whatever health-check path
+    the platform was configured with, or visitors see only the platform's loading page. It
+    answers 200 with `"status": "degraded"` and the reason; monitoring and `smoke_prod.py`
+    treat anything but `"ok"` as a failure."""
+    if (degraded := boot_state.degraded) is not None:
+        return ReadinessResponse(
+            status="degraded", database={"reason": degraded.reason, "hint": degraded.hint}
+        )
     diagnosis = database_diagnosis(db)
     if diagnosis is not None:
         schema = diagnosis.reason in ("schema_behind", "schema_incompatible")
@@ -115,7 +132,7 @@ def readyz(db: DbSession) -> HealthResponse:
             diagnosis.hint if schema else "Database unavailable or not migrated",
             details={"reason": diagnosis.reason, "hint": diagnosis.hint},
         )
-    return HealthResponse(status="ok")
+    return ReadinessResponse(status="ok")
 
 
 def database_diagnosis(db: Session) -> Diagnosis | None:

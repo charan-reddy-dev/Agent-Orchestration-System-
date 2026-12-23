@@ -293,13 +293,17 @@ sqlalchemy.exc.OperationalError: (psycopg.OperationalError) failed to resolve ho
 
 Builds from [ADR 0035](../decisions/0035-resilient-startup-inspector-and-faults.md) onwards still
 open the port. The page shows a banner *"The service is degraded: its database is unavailable
-(dns_unresolved)"*, and `GET /readyz` and `GET /api/v1/status` return
-`"reason": "dns_unresolved"`.
+(dns_unresolved)"* and pauses sign-in. `GET /readyz` answers `200 {"status":"degraded", …}`, so
+Render routes visitors to that page, and `GET /api/v1/status` returns
+`"reason": "dns_unresolved"`. Build `a380eb6` (the first ADR 0035 build) instead failed with
+*"Timed out after waiting for internal health check … /readyz"*. The amended build fixes that.
 
 **Cause.** `render.free.yaml` creates a *free* Render Postgres, and Render deletes free databases
 after 30 days. The service still points `AOS_DATABASE_URL` at the deleted database's private host
-name. The data in it is gone. Render may keep a recovery window for paid plans only; check the
-database's page in the Dashboard.
+name. Render may offer a short window in which an expired free database can be upgraded to a paid
+plan to keep its data; check the database's page in the Dashboard. Otherwise the data is gone.
+Render allows one free database per workspace: if it refuses to create a new one, delete the
+expired `aos-db` first.
 
 **Fix:** pick one option, then redeploy.
 
@@ -313,11 +317,16 @@ On start-up the service migrates the empty database (`--migrate`), seeds nothing
 starts the worker. If the old service was left in degraded mode, it heals itself within 30 s once
 `AOS_DATABASE_URL` works, with no restart needed.
 
+Optional: **aos-web** → **Settings** → **Health Check Path** → `/healthz`. This matches
+`render.free.yaml` for services that were not synced from the Blueprint; either path works with
+current builds.
+
 **Verify** (commands as in [section 4](#4-verify-the-deployment)):
 
 ```powershell
 curl.exe -s https://aos-web-8b4t.onrender.com/api/v1/status   # "status":"ok","database":{"ok":true,...}
-curl.exe -s -o NUL -w "%{http_code}\n" https://aos-web-8b4t.onrender.com/readyz   # 200
+curl.exe -s https://aos-web-8b4t.onrender.com/readyz          # {"status":"ok"}  ("degraded" = still broken)
+python backend/scripts/smoke_prod.py https://aos-web-8b4t.onrender.com --expect-signup-mode request
 ```
 
 Then sign in once as a platform admin (`AOS_PLATFORM_ADMIN_EMAILS`). The new database starts

@@ -3,7 +3,7 @@ import { Navigate, useNavigate, useSearchParams } from "react-router";
 
 import { ApiError } from "../api/client";
 import { fetchHealth } from "../api/health";
-import { useAuthConfig, useDocumentTitle, useMe, useRequestAccess } from "../api/hooks";
+import { useAuthConfig, useDocumentTitle, useMe, useRequestAccess, useServiceStatus } from "../api/hooks";
 import { signInPath } from "../api/session";
 import type { SignupMode } from "../api/types";
 import { AgentFlow } from "../components/AgentFlow";
@@ -78,6 +78,7 @@ export function SignInPage() {
   const provider = config.data?.provider_label ?? "your organization";
   const mode = config.data?.signup_mode;
   const notice = signInNotice(error, params.get("status"), provider, mode);
+  const degraded = useServiceStatus().data?.status === "degraded";
 
   if (me.isPending) return <Spinner label="Checking your session…" />;
   if (me.data) return <Navigate to={next} replace />;
@@ -114,16 +115,27 @@ export function SignInPage() {
               {notice.text}
             </div>
           )}
-          <a className="btn btn-primary btn-block btn-large" href={`/api/v1/auth/login?next=${encodeURIComponent(next)}`}>
-            Continue with {provider}
-          </a>
-          {mode === "request" && params.get("status") !== "access_requested" && (
+          {degraded ? (
+            <>
+              <button type="button" className="btn btn-primary btn-block btn-large" disabled aria-describedby="signin-degraded">
+                Continue with {provider}
+              </button>
+              <p id="signin-degraded" className="small muted" data-testid="signin-degraded">
+                Sign-in is paused while the service's database is unavailable. This page enables it again on its own.
+              </p>
+            </>
+          ) : (
+            <a className="btn btn-primary btn-block btn-large" href={`/api/v1/auth/login?next=${encodeURIComponent(next)}`}>
+              Continue with {provider}
+            </a>
+          )}
+          {mode === "request" && params.get("status") !== "access_requested" && !degraded && (
             <RequestAccess open={error === "not_allowed"} />
           )}
           {mode === "invite" && (
             <p className="small muted">New here? Access is by invitation: ask a workspace admin to invite you.</p>
           )}
-          <ApiStatus />
+          <ApiStatus degraded={degraded} />
         </section>
 
         <section className="portal-more" aria-labelledby="portal-how">
@@ -235,7 +247,7 @@ function RequestAccess({ open }: { open: boolean }) {
   );
 }
 
-function ApiStatus() {
+function ApiStatus({ degraded = false }: { degraded?: boolean }) {
   const [status, setStatus] = useState<"checking" | "ok" | "down">("checking");
   useEffect(() => {
     const controller = new AbortController();
@@ -246,10 +258,17 @@ function ApiStatus() {
       });
     return () => controller.abort();
   }, []);
+  const shown = status === "ok" && degraded ? "degraded" : status;
   return (
     <p className="small muted api-status" data-testid="api-status">
-      <span className={`dot dot-${status}`} aria-hidden="true" />
-      {status === "checking" ? "Checking API…" : status === "ok" ? "API available" : "API unavailable"}
+      <span className={`dot dot-${shown === "degraded" ? "checking" : shown}`} aria-hidden="true" />
+      {shown === "checking"
+        ? "Checking API…"
+        : shown === "ok"
+          ? "API available"
+          : shown === "degraded"
+            ? "API available, database unavailable"
+            : "API unavailable"}
     </p>
   );
 }
