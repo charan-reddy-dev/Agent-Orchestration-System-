@@ -17,11 +17,19 @@ _UPLOAD_PATH = re.compile(r"^/api/v1/workspaces/[^/]+/uploads/?$")
 _BODY_METHODS = frozenset({"POST", "PUT", "PATCH"})
 UPLOAD_OVERHEAD_BYTES = 1_000_000  # multipart boundaries and headers around the file
 
-# Same policy the nginx front end uses (docker-compose); the SPA needs nothing external.
-CONTENT_SECURITY_POLICY = (
-    "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; "
-    "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
-)
+# Same policy the nginx front end uses (docker-compose); the SPA needs nothing external
+# unless Managed Neon Auth is configured.
+def csp_header(settings: Settings | None = None) -> str:
+    connect = "'self'"
+    if settings is not None and (origin := settings.neon_auth_origin):
+        connect = f"'self' {origin}"
+    return (
+        "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; "
+        f"connect-src {connect}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    )
+
+
+CONTENT_SECURITY_POLICY = csp_header()
 
 
 class BodySizeLimitMiddleware:
@@ -104,7 +112,7 @@ class _ImmutableAssets(StaticFiles):
         return response
 
 
-def mount_spa(app: FastAPI, static_dir: Path) -> None:
+def mount_spa(app: FastAPI, static_dir: Path, csp: str = CONTENT_SECURITY_POLICY) -> None:
     """Serve the built frontend from the API's origin (one Render web service, no CORS, and
     first-party cookies). Unknown non-API paths return index.html for client-side routing;
     unknown /api paths keep returning the JSON 404 envelope."""
@@ -120,7 +128,7 @@ def mount_spa(app: FastAPI, static_dir: Path) -> None:
     def html(path: Path) -> FileResponse:
         response = FileResponse(path)
         if path.suffix == ".html":
-            response.headers["Content-Security-Policy"] = CONTENT_SECURITY_POLICY
+            response.headers["Content-Security-Policy"] = csp
             response.headers["Cache-Control"] = "no-cache"
         return response
 

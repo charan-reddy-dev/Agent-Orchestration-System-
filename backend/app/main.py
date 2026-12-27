@@ -7,7 +7,7 @@ from app.observability.logging import configure_logging, startup_summary
 from app.observability.middleware import RequestContextMiddleware
 from app.observability.tracing import configure_tracing
 from app.version import __version__
-from app.web import BodySizeLimitMiddleware, mount_spa
+from app.web import BodySizeLimitMiddleware, csp_header, mount_spa
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -43,7 +43,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     for router in routers:
         app.include_router(router)
     if settings.static_dir is not None:
-        mount_spa(app, settings.static_dir)
+        mount_spa(app, settings.static_dir, csp=csp_header(settings))
     startup_summary(settings, "api")
     return app
 

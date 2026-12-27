@@ -18,6 +18,24 @@ def _is_local_url(url: str) -> bool:
     return host in ("localhost", "127.0.0.1", "::1", "0.0.0.0") or host.endswith(".localhost")  # noqa: S104
 
 
+def _read_env_local_public_vars() -> dict[str, str]:
+    """Read only public Neon Auth endpoint URLs from root `.env.local` in local dev."""
+    path = BACKEND_DIR.parent / ".env.local"
+    if not path.is_file():
+        return {}
+    allowed = {"NEON_AUTH_BASE_URL", "NEON_AUTH_JWKS_URL"}
+    found: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        key, raw_val = stripped.split("=", 1)
+        key = key.strip()
+        if key in allowed and raw_val.strip():
+            found[key] = raw_val.strip().strip("'\"")
+    return found
+
+
 # Provider key variables read when AOS_LLM_API_KEY is unset, in this order:
 # (variable, OpenAI-compatible base URL or None for OpenAI itself, default model).
 _LLM_PROVIDERS: tuple[tuple[str, str | None, str], ...] = (
@@ -61,6 +79,10 @@ class Settings(BaseSettings):
     # Server-to-server base URL for the issuer when it differs from the public issuer URL
     # (for example inside Docker Compose). The `iss` claim is still checked against oidc_issuer.
     oidc_backchannel_url: str | None = None
+    # Neon Managed Better Auth (email/password signup & EdDSA JWT verification).
+    neon_auth_base_url: str | None = None
+    neon_auth_jwks_url: str | None = None
+    neon_auth_allow_unverified: bool = False
 
     # Workflow execution. `auto` (read once at start-up): model agents when an LLM key is
     # configured (AOS_LLM_API_KEY, GROQ_API_KEY, GEMINI_API_KEY or OPENAI_API_KEY), demo otherwise.
@@ -252,6 +274,17 @@ class Settings(BaseSettings):
             out["agent_mode"] = "llm" if has_key else "fake"
         if out.get("search_provider") == "auto":
             out["search_provider"] = "tavily" if out.get("tavily_api_key") else "open"
+        env_mode = out.get("env") or os.environ.get("AOS_ENV") or "dev"
+        if env_mode != "test":
+            env_local = _read_env_local_public_vars() if env_mode == "dev" else {}
+            if not out.get("neon_auth_base_url") and (
+                neon_url := os.environ.get("NEON_AUTH_BASE_URL") or env_local.get("NEON_AUTH_BASE_URL")
+            ):
+                out["neon_auth_base_url"] = neon_url
+            if not out.get("neon_auth_jwks_url") and (
+                neon_jwks := os.environ.get("NEON_AUTH_JWKS_URL") or env_local.get("NEON_AUTH_JWKS_URL")
+            ):
+                out["neon_auth_jwks_url"] = neon_jwks
         return out
 
     @model_validator(mode="before")
@@ -279,6 +312,11 @@ class Settings(BaseSettings):
         if value is not None:
             parse_faults(value)
         return value
+
+    @field_validator("neon_auth_base_url", "neon_auth_jwks_url")
+    @classmethod
+    def _strip_optional_trailing_slash(cls, value: str | None) -> str | None:
+        return value.rstrip("/") if value else None
 
     @model_validator(mode="after")
     def _corpus_present(self) -> Settings:
@@ -333,7 +371,32 @@ class Settings(BaseSettings):
             problems.append(
                 "set AOS_PLATFORM_ADMIN_EMAILS (at least one person must be able to manage access)"
             )
+        if self.neon_auth_base_url:
+            if not self.neon_auth_base_url.startswith("https://") or _is_local_url(self.neon_auth_base_url):
+                problems.append("NEON_AUTH_BASE_URL / AOS_NEON_AUTH_BASE_URL must be an https non-local URL")
+            jwks = self.effective_neon_auth_jwks_url
+            if jwks and (not jwks.startswith("https://") or _is_local_url(jwks)):
+                problems.append("NEON_AUTH_JWKS_URL / AOS_NEON_AUTH_JWKS_URL must be an https non-local URL")
         return problems
+
+    @property
+    def neon_auth_enabled(self) -> bool:
+        return bool(self.neon_auth_base_url)
+
+    @property
+    def effective_neon_auth_jwks_url(self) -> str | None:
+        if self.neon_auth_jwks_url:
+            return self.neon_auth_jwks_url
+        if self.neon_auth_base_url:
+            return f"{self.neon_auth_base_url}/.well-known/jwks.json"
+        return None
+
+    @property
+    def neon_auth_origin(self) -> str | None:
+        if not self.neon_auth_base_url:
+            return None
+        parts = urlsplit(self.neon_auth_base_url)
+        return f"{parts.scheme}://{parts.netloc}" if parts.scheme and parts.netloc else None
 
     @property
     def oidc_redirect_uri(self) -> str:

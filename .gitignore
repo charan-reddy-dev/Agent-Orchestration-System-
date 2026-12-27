@@ -36,3 +36,4 @@ Thumbs.db
 
 # Local object storage (uploads, exports)
 backend/.data/
+.neon
