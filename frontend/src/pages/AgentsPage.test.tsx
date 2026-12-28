@@ -41,6 +41,9 @@ describe("AgentsPage", () => {
     const flow = screen.getByRole("list", { name: "Workflow of every run" });
     const steps = within(flow).getAllByRole("button").map((b) => b.querySelector(".flow-name")?.textContent);
     expect(steps).toEqual(["Planner", "Plan approval", "Researchers ×N", "Writer", "Reviewer", "Report approval"]);
+    const indices = within(flow).getAllByRole("button").map((b) => b.querySelector(".flow-index")?.textContent);
+    expect(indices).toEqual(["1", "2", "3", "4", "5", "6"]);
+    expect(screen.getByLabelText("Revision and rejection feedback loops")).toHaveTextContent("2 → 1");
 
     expect(screen.getByRole("heading", { level: 2, name: "Planner" })).toBeInTheDocument();
     expect(within(flow).getByRole("button", { name: /Planner/ })).toHaveAttribute("aria-pressed", "true");

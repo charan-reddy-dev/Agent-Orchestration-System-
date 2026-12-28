@@ -81,6 +81,8 @@ class VersionFidelity(BaseModel):
     review_outcome: str | None
     score: int
     text: list[str]
+    uniformity_risk_pct: float | None = None
+    source_overlap_pct: float | None = None
 
 
 def version_fidelity(
@@ -124,6 +126,16 @@ def version_fidelity(
         + 30 * (1.0 if lexical is None else lexical)
     )
     score = max(0, min(100, round(raw - 10 * findings.get("blocker", 0) - 5 * findings.get("major", 0))))
+    prose = "\n\n".join(claim.text for section in draft.sections for claim in section.claims)
+    uniformity_risk_pct: float | None = None
+    source_overlap_pct: float | None = None
+    if prose.strip():
+        from app.services import originality
+
+        assessment = originality.analyze_originality(prose, list(evidence.values()))
+        uniformity_risk_pct = assessment.stylometry.uniformity_risk_pct
+        source_overlap_pct = assessment.overlap.overlap_pct if evidence else None
+
     return VersionFidelity(
         version=draft.report_version,
         claims=sum(len(s.claims) for s in draft.sections),
@@ -135,6 +147,8 @@ def version_fidelity(
         review_outcome=review_outcome,
         score=score,
         text=lines,
+        uniformity_risk_pct=uniformity_risk_pct,
+        source_overlap_pct=source_overlap_pct,
     )
 
 
