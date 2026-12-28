@@ -87,7 +87,15 @@ export function useBuild() {
 export function useSignOut() {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: () => api<void>("/api/v1/auth/logout", { method: "POST" }),
+    mutationFn: async () => {
+      const neonCfg = client.getQueryData<{ base_url?: string | null }>(["neon-auth-config"]);
+      const baseUrl = neonCfg?.base_url ?? import.meta.env.VITE_NEON_AUTH_URL?.trim() ?? null;
+      const { signOutNeonAuth } = await import("../lib/neonAuth");
+      await Promise.all([
+        api<void>("/api/v1/auth/logout", { method: "POST" }),
+        signOutNeonAuth(baseUrl),
+      ]);
+    },
     onMutate: () => beginSignOut(),
     onSettled: () => {
       setCsrfToken(null);
@@ -104,6 +112,40 @@ export function useAuthConfig() {
     queryFn: () => api<AuthConfig>("/api/v1/auth/config"),
     staleTime: Infinity,
     retry: 1,
+  });
+}
+
+/** Public: Managed Neon Auth configuration for email/password sign-up and sign-in. */
+export function useNeonAuthConfig() {
+  return useQuery({
+    queryKey: ["neon-auth-config"],
+    queryFn: async () => {
+      const { fetchNeonAuthConfig } = await import("../lib/neonAuth");
+      return fetchNeonAuthConfig();
+    },
+    staleTime: Infinity,
+    retry: false,
+  });
+}
+
+/** Authenticate with Managed Neon Auth (sign-up or sign-in) and exchange JWT for AOS session. */
+export function useNeonEmailAuth() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async (params: {
+      baseUrl: string;
+      mode: "signup" | "signin";
+      email: string;
+      password: string;
+      name?: string;
+    }) => {
+      const { authenticateWithNeonEmail } = await import("../lib/neonAuth");
+      return authenticateWithNeonEmail(params);
+    },
+    onSuccess: async () => {
+      await client.invalidateQueries({ queryKey: ["me"] });
+      await client.refetchQueries({ queryKey: ["me"] });
+    },
   });
 }
 

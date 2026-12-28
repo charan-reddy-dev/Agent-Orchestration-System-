@@ -18,14 +18,21 @@ import secrets
 import uuid
 from datetime import timedelta
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse, Response
 from pydantic import BaseModel
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.auth.deps import AppSettings, CurrentPrincipal, DbSession, get_oidc_client
+from app.auth.neon_auth import (
+    NeonAuthError,
+    NeonAuthUnavailable,
+    NeonAuthVerifier,
+    get_neon_auth_verifier,
+)
 from app.auth.oidc import IdentityClaims, OidcClient, OidcError, OidcUnavailable, new_pkce_pair
 from app.auth.sessions import (
     clear_login_cookie,
@@ -37,9 +44,9 @@ from app.auth.sessions import (
     set_session_cookie,
     sha256_hex,
 )
-from app.config import Settings
+from app.config import Settings, _is_local_url
 from app.db.models import Membership, OidcLoginState, User, Workspace
-from app.errors import TooManyRequests
+from app.errors import Forbidden, NotFound, TooManyRequests, Unauthenticated
 from app.services import access
 from app.services.audit import audit
 from app.services.personal import ensure_personal_workspace
@@ -69,10 +76,135 @@ class AuthConfigOut(BaseModel):
     signup_mode: Literal["invite", "request", "open"]
 
 
+class NeonAuthConfigOut(BaseModel):
+    enabled: bool
+    base_url: str | None = None
+
+
+class NeonExchangeOut(BaseModel):
+    authenticated: Literal[True]
+    user_id: uuid.UUID
+    email_verified: bool
+
+
+def _neon_auth_verifier(settings: AppSettings) -> NeonAuthVerifier | None:
+    return get_neon_auth_verifier(settings)
+
+
+def _allowed_neon_origin(origin: str, settings: Settings) -> bool:
+    normalized = origin.rstrip("/")
+    if normalized == settings.public_url:
+        return True
+    if settings.env != "prod":
+        parsed = urlsplit(normalized)
+        return parsed.scheme in ("http", "https") and _is_local_url(normalized)
+    return False
+
+
+def _extract_bearer_token(authorization: str | None) -> str:
+    if not authorization:
+        raise Unauthenticated("Missing Neon Auth bearer token")
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        raise Unauthenticated("Invalid Authorization header; expected Bearer token")
+    return token.strip()
+
+
 @router.get("/config", response_model=AuthConfigOut)
 def auth_config(settings: AppSettings) -> AuthConfigOut:
     """Public: what the sign-in page should offer. Reveals no account information."""
     return AuthConfigOut(provider_label=settings.provider_label, signup_mode=settings.effective_signup_mode)
+
+
+@router.get("/neon/config", response_model=NeonAuthConfigOut)
+def neon_auth_config(settings: AppSettings) -> NeonAuthConfigOut:
+    """Public: Neon Managed Better Auth endpoint when configured for email/password auth."""
+    return NeonAuthConfigOut(
+        enabled=settings.neon_auth_enabled,
+        base_url=settings.neon_auth_base_url,
+    )
+
+
+@router.post("/neon/exchange", response_model=NeonExchangeOut)
+def neon_exchange(
+    request: Request,
+    response: Response,
+    db: DbSession,
+    settings: AppSettings,
+    verifier: Annotated[NeonAuthVerifier | None, Depends(_neon_auth_verifier)],
+    authorization: Annotated[str | None, Header()] = None,
+) -> NeonExchangeOut:
+    """Exchange a Neon Auth JWT (`auth.token()`) for a first-party AOS session cookie."""
+    if not settings.neon_auth_enabled or verifier is None:
+        raise NotFound("Neon Auth is not enabled on this server")
+    origin = request.headers.get("origin")
+    if origin is not None and not _allowed_neon_origin(origin, settings):
+        raise Forbidden("Cross-origin request rejected")
+    login_limit(request, settings)
+
+    bearer = _extract_bearer_token(authorization)
+    try:
+        identity = verifier.verify_token(bearer)
+    except NeonAuthUnavailable as exc:
+        log.warning("Neon Auth JWKS unavailable during token exchange")
+        raise HTTPException(status_code=503, detail="Neon Auth could not be reached") from exc
+    except NeonAuthError as exc:
+        log.warning("Neon Auth token failed verification: %s", exc)
+        raise Unauthenticated("Neon Auth session could not be verified") from exc
+
+    raw_email = identity.claims.email
+    assert raw_email is not None
+    if identity.email_verified:
+        decision = access.sign_in_decision(db, settings, raw_email)
+        if not decision.allowed:
+            audit(
+                db,
+                "auth.denied",
+                actor_user_id=None,
+                details={"reason": "not_allowed", "verified_email": True, "provider": "neon_auth"},
+            )
+            db.commit()
+            raise Forbidden("Your account is not permitted to sign in to this deployment.")
+        decision_reason = decision.reason
+    else:
+        unverified_allowed = settings.neon_auth_allow_unverified or (
+            settings.env == "dev" and settings.effective_signup_mode == "open"
+        )
+        if not unverified_allowed or settings.is_platform_admin(raw_email):
+            audit(
+                db,
+                "auth.denied",
+                actor_user_id=None,
+                details={"reason": "email_unverified", "verified_email": False, "provider": "neon_auth"},
+            )
+            db.commit()
+            raise Forbidden("Verify your email address before signing in.")
+        decision_reason = "open_unverified"
+
+    user = upsert_user(db, identity.claims)
+    accepted = access.accept_invitations(db, user, raw_email) if identity.email_verified else []
+    personal = ensure_personal_workspace(db, settings, user.id)
+    raw, session = create_session(db, user.id, settings)
+    audit(
+        db,
+        "auth.login",
+        actor_user_id=user.id,
+        details={
+            "session_id": str(session.id),
+            "provider": "neon_auth",
+            "via": decision_reason,
+            "verified_email": identity.email_verified,
+            "invitations": len(accepted),
+            "personal_workspace": personal is not None,
+        },
+    )
+    db.commit()
+    set_session_cookie(response, raw, settings)
+    return NeonExchangeOut(
+        authenticated=True,
+        user_id=user.id,
+        email_verified=identity.email_verified,
+    )
 
 
 @router.get("/login", include_in_schema=True)

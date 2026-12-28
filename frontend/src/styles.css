@@ -782,3 +782,14 @@ mark.anchor-missing { background: var(--tone-warning-bg); color: var(--tone-warn
 .error-page { max-width: 40rem; margin: 3rem auto; }
 .field-error { display: block; margin-top: 0.25rem; font-size: 0.8rem; color: var(--tone-danger-fg); }
 input[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--tone-danger-fg); }
+
+/* --- Neon Managed Better Auth ------------------------------------------------------------- */
+.neon-auth-panel { display: flex; flex-direction: column; gap: 0.9rem; text-align: left; }
+.auth-mode-toggle { display: grid; grid-template-columns: 1fr 1fr; gap: 0.25rem; padding: 0.25rem; border-radius: var(--radius-sm); background: var(--tone-neutral-bg); border: 1px solid var(--border); }
+.auth-mode-btn { font: inherit; font-size: 0.9rem; font-weight: 550; padding: 0.42rem 0.65rem; border: 0; border-radius: calc(var(--radius-sm) - 2px); background: transparent; color: var(--muted); cursor: pointer; }
+.auth-mode-btn:hover { color: var(--text); }
+.auth-mode-btn.active { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px rgb(0 0 0 / 10%); }
+.signin-email-form { display: flex; flex-direction: column; gap: 0.25rem; }
+.signin-email-form .field { margin-bottom: 0.75rem; }
+.auth-divider { display: flex; align-items: center; gap: 0.75rem; color: var(--muted); font-size: 0.82rem; margin: 0.1rem 0; }
+.auth-divider::before, .auth-divider::after { content: ""; flex: 1; height: 1px; background: var(--border); }

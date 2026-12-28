@@ -3,10 +3,18 @@ import { Navigate, useNavigate, useSearchParams } from "react-router";
 
 import { ApiError } from "../api/client";
 import { fetchHealth } from "../api/health";
-import { useAuthConfig, useDocumentTitle, useMe, useRequestAccess, useServiceStatus } from "../api/hooks";
+import {
+  useAuthConfig,
+  useDocumentTitle,
+  useMe,
+  useNeonAuthConfig,
+  useRequestAccess,
+  useServiceStatus,
+} from "../api/hooks";
 import { signInPath } from "../api/session";
 import type { SignupMode } from "../api/types";
 import { AgentFlow } from "../components/AgentFlow";
+import { NeonEmailAuthCard } from "../components/NeonEmailAuthCard";
 import { Spinner } from "../components/ui";
 import { ThemeToggle } from "../theme";
 
@@ -71,6 +79,7 @@ export function SignInPage() {
   useDocumentTitle("Sign in");
   const me = useMe();
   const config = useAuthConfig();
+  const neonAuth = useNeonAuthConfig();
   const [params] = useSearchParams();
   const rawNext = params.get("next") ?? "/";
   const next = rawNext.startsWith("/") && !rawNext.startsWith("//") ? rawNext : "/";
@@ -117,15 +126,36 @@ export function SignInPage() {
           )}
           {degraded ? (
             <>
-              <button type="button" className="btn btn-primary btn-block btn-large" disabled aria-describedby="signin-degraded">
+              <button
+                type="button"
+                className="btn btn-primary btn-block btn-large"
+                disabled
+                aria-describedby="signin-degraded"
+              >
                 Continue with {provider}
               </button>
               <p id="signin-degraded" className="small muted" data-testid="signin-degraded">
                 Sign-in is paused while the service's database is unavailable. This page enables it again on its own.
               </p>
             </>
+          ) : neonAuth.data?.enabled && neonAuth.data.base_url ? (
+            <>
+              <NeonEmailAuthCard baseUrl={neonAuth.data.base_url} />
+              <div className="auth-divider" role="separator">
+                <span>or</span>
+              </div>
+              <a
+                className="btn btn-secondary btn-block"
+                href={`/api/v1/auth/login?next=${encodeURIComponent(next)}`}
+              >
+                Continue with {provider}
+              </a>
+            </>
           ) : (
-            <a className="btn btn-primary btn-block btn-large" href={`/api/v1/auth/login?next=${encodeURIComponent(next)}`}>
+            <a
+              className="btn btn-primary btn-block btn-large"
+              href={`/api/v1/auth/login?next=${encodeURIComponent(next)}`}
+            >
               Continue with {provider}
             </a>
           )}
