@@ -3,7 +3,7 @@ import { useLocation, useParams, useSearchParams } from "react-router";
 
 import { saveBlob } from "../api/client";
 import { useAiEngine, useDocumentTitle, useStyleRewrite, useUploads } from "../api/hooks";
-import type { StyleBlock, StylePersona, StyleReport, StyleRewrite } from "../api/types";
+import type { OriginalityAssessment, StyleBlock, StylePersona, StyleReport, StyleRewrite } from "../api/types";
 import { Ring } from "../components/Ring";
 import { notify } from "../components/toast";
 import { Badge, Card } from "../components/ui";
@@ -298,6 +298,10 @@ function Results({ result }: { result: StyleRewrite }) {
         These are measurements of the text, not a prediction of who or what wrote it.
       </p>
 
+      {result.originality_after && (
+        <OriginalityPanel before={result.originality_before ?? result.originality_after} after={result.originality_after} />
+      )}
+
       <Card title="Sentence rhythm" className="rhythm-card">
         <p className="small muted">
           One bar per sentence, in order. <span className="legend legend-short">8 words or fewer</span>{" "}
@@ -391,6 +395,116 @@ function Results({ result }: { result: StyleRewrite }) {
 
 /** Measures prose style and rewrites it in a chosen voice without touching facts or Markdown
  *  structure (backend/app/services/style.py). Nothing is stored. */
+function OriginalityPanel({
+  before,
+  after,
+}: {
+  before: OriginalityAssessment;
+  after: OriginalityAssessment;
+}) {
+  const ovBefore = before.overlap;
+  const ovAfter = after.overlap;
+  const stBefore = before.stylometry;
+  const stAfter = after.stylometry;
+  const riskTone = !stAfter.confident
+    ? "badge-neutral"
+    : stAfter.uniformity_risk_pct <= 25
+      ? "badge-success"
+      : stAfter.uniformity_risk_pct >= 60
+        ? "badge-warning"
+        : "badge-info";
+
+  return (
+    <Card title="Originality & stylometric ML analysis" className="orig-card">
+      <div className="orig-grid" data-testid="originality-panel">
+        <div className="orig-box">
+          <div className="orig-box-head">
+            <h3 style={{ margin: 0 }}>Extractive source overlap (5-gram)</h3>
+            <span className={`badge ${after.meets_overlap_target ? "badge-success" : "badge-warning"}`}>
+              {after.meets_overlap_target
+                ? `< ${after.overlap_target_pct}% target met`
+                : `>= ${after.overlap_target_pct}% overlap — paraphrase recommended`}
+            </span>
+          </div>
+          <p className="orig-stat" data-testid="overlap-pct">
+            {ovBefore.overlap_pct.toFixed(1)}% <span aria-hidden="true">→</span>{" "}
+            <span className="visually-hidden"> to </span>
+            {ovAfter.overlap_pct.toFixed(1)}%
+          </p>
+          <p className="small muted" style={{ margin: 0 }}>
+            {ovAfter.sources_compared} workspace/run source(s) checked · longest unquoted match:{" "}
+            {ovAfter.longest_match_words} words · self-repetition: {ovAfter.self_repetition_pct.toFixed(1)}% (quoted
+            spans and [citations] excluded).
+          </p>
+          {ovAfter.matched_phrases.length > 0 && (
+            <div>
+              <p className="small" style={{ margin: "0 0 0.25rem" }}>
+                Overlapping unquoted phrases remaining:
+              </p>
+              <ul className="orig-spans">
+                {ovAfter.matched_phrases.slice(0, 4).map((phrase) => (
+                  <li key={phrase} className="orig-span">
+                    "{phrase}"
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+
+        <div className="orig-box">
+          <div className="orig-box-head">
+            <h3 style={{ margin: 0 }}>L2 Logistic Regression uniformity risk</h3>
+            <span className={`badge ${riskTone}`}>
+              {!stAfter.confident
+                ? "Short sample (< 15 words)"
+                : stAfter.uniformity_risk_pct <= 25
+                  ? "Varied natural profile"
+                  : stAfter.uniformity_risk_pct >= 60
+                    ? "High boilerplate signal"
+                    : "Moderate regularity"}
+            </span>
+          </div>
+          <p className="orig-stat" data-testid="uniformity-risk">
+            {stBefore.uniformity_risk_pct.toFixed(1)}% <span aria-hidden="true">→</span>{" "}
+            <span className="visually-hidden"> to </span>
+            {stAfter.uniformity_risk_pct.toFixed(1)}%
+          </p>
+          <p className="small muted" style={{ margin: 0 }}>
+            {stAfter.model_name}
+          </p>
+          <ul className="orig-contribs" aria-label="Logistic Regression feature contributions">
+            {stAfter.contributions.map((c) => {
+              const magnitude = Math.min(100, Math.round((Math.abs(c.log_odds_impact) / 4.0) * 100));
+              const pushesRisk = c.log_odds_impact > 0;
+              return (
+                <li key={c.name} className="orig-contrib">
+                  <span>
+                    {c.label} <span className="muted">({c.value})</span>
+                  </span>
+                  <span className="orig-track" aria-hidden="true">
+                    <span
+                      className={`orig-fill ${pushesRisk ? "orig-fill-risk" : ""}`}
+                      style={{ width: `${Math.max(8, magnitude)}%` }}
+                    />
+                  </span>
+                  <span className="small muted" title={`Weight ${c.weight}, z-score ${c.z_score}`}>
+                    {pushesRisk ? "+" : ""}
+                    {c.log_odds_impact.toFixed(2)}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      </div>
+      <p className="small muted" style={{ margin: "0.75rem 0 0" }}>
+        {after.methodology}. Scores show true computed feature values, never fabricated bypass estimates.
+      </p>
+    </Card>
+  );
+}
+
 export function StylePage() {
   useDocumentTitle("Style studio");
   const { workspaceId = "" } = useParams();
@@ -398,7 +512,7 @@ export function StylePage() {
   const uploads = useUploads(workspaceId);
   const rewrite = useStyleRewrite(workspaceId);
   const location = useLocation();
-  const handed = (location.state ?? null) as { text?: string; source?: string } | null;
+  const handed = (location.state ?? null) as { text?: string; source?: string; runId?: string } | null;
   const [mode, setMode] = useState<"text" | "upload">(params.get("upload") ? "upload" : "text");
   const [text, setText] = useState(handed?.text ?? "");
   const [uploadId, setUploadId] = useState(params.get("upload") ?? "");
@@ -411,7 +525,12 @@ export function StylePage() {
   const submit = (event: FormEvent) => {
     event.preventDefault();
     const source = mode === "text" ? { text } : { upload_id: uploadId };
-    rewrite.mutate({ ...source, persona, ...(engineChoice === "rules" ? { engine: "rules" as const } : {}) });
+    rewrite.mutate({
+      ...source,
+      persona,
+      ...(engineChoice === "rules" ? { engine: "rules" as const } : {}),
+      ...(handed?.runId ? { run_id: handed.runId } : {}),
+    });
   };
 
   return (

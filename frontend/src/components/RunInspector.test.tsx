@@ -53,6 +53,8 @@ const INSPECTOR: Inspector = {
       citation_validity: 1,
       numeric_fidelity: 0.5,
       lexical_support: 1,
+      uniformity_risk_pct: 61.5,
+      source_overlap_pct: 14.2,
       findings: { blocker: 1 },
       review_outcome: "revise",
       score: 75,
@@ -98,6 +100,8 @@ describe("RunInspector", () => {
   it("scores each version and shows what the revision changed", async () => {
     show();
     expect(await screen.findByTestId("fidelity-v1")).toHaveTextContent("75/100");
+    expect(screen.getByTestId("fidelity-v1")).toHaveTextContent("14.2%");
+    expect(screen.getByTestId("fidelity-v1")).toHaveTextContent("61.5%");
     expect(screen.getByTestId("fidelity-v2")).toHaveTextContent("100/100");
     expect(screen.getByTestId("anchor-summary")).toHaveTextContent("Anchors preserved 2/3 (67%)");
     expect(screen.getByTestId("anchor-summary")).toHaveTextContent("every removal was asked for");

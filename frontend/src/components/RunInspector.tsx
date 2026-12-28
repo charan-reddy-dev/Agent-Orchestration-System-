@@ -99,6 +99,18 @@ function FidelityView({ data }: { data: Inspector }) {
               <dd>{percent(v.numeric_fidelity)}</dd>
               <dt>Lexical support</dt>
               <dd>{percent(v.lexical_support)}</dd>
+              {v.source_overlap_pct != null && (
+                <>
+                  <dt>Extractive overlap</dt>
+                  <dd>{v.source_overlap_pct.toFixed(1)}%</dd>
+                </>
+              )}
+              {v.uniformity_risk_pct != null && (
+                <>
+                  <dt>Uniformity risk</dt>
+                  <dd>{v.uniformity_risk_pct.toFixed(1)}%</dd>
+                </>
+              )}
               <dt>Findings</dt>
               <dd>
                 {Object.keys(v.findings).length === 0

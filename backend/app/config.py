@@ -5,7 +5,7 @@ import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -16,6 +16,23 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 def _is_local_url(url: str) -> bool:
     host = (urlsplit(url).hostname or "").lower()
     return host in ("localhost", "127.0.0.1", "::1", "0.0.0.0") or host.endswith(".localhost")  # noqa: S104
+
+
+def is_neon_pooled_url(url: str) -> bool:
+    host = (urlsplit(url).hostname or "").lower()
+    return host.endswith(".neon.tech") and "-pooler." in host
+
+
+def direct_neon_url(url: str) -> str:
+    """Convert a Neon `-pooler.` host into its direct compute host for DDL and checkpointer."""
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    if not (host.lower().endswith(".neon.tech") and "-pooler." in host):
+        return url
+    userinfo, sep, hostport = parts.netloc.rpartition("@")
+    new_hostport = hostport.replace("-pooler.", ".", 1)
+    netloc = f"{userinfo}{sep}{new_hostport}"
+    return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
 
 
 def _read_env_local_public_vars() -> dict[str, str]:
@@ -423,8 +440,16 @@ class Settings(BaseSettings):
         raise RuntimeError("AOS_DATABASE_URL must be a postgresql:// URL")
 
     def libpq_url(self) -> str:
-        """Plain libpq URL for psycopg (used by the LangGraph checkpointer)."""
+        """Plain libpq URL for psycopg."""
         return self.sqlalchemy_url().replace("postgresql+psycopg://", "postgresql://", 1)
+
+    def direct_sqlalchemy_url(self) -> str:
+        """Direct (non-pooled) SQLAlchemy URL for Alembic migrations."""
+        return direct_neon_url(self.sqlalchemy_url())
+
+    def direct_libpq_url(self) -> str:
+        """Direct (non-pooled) libpq URL for long-lived session connections (checkpointer)."""
+        return direct_neon_url(self.libpq_url())
 
 
 @lru_cache
