@@ -98,7 +98,7 @@ export function SignInPage() {
         <header className="portal-hero">
           <div className="portal-top">
             <p className="eyebrow">
-              <span className="engine-dot" aria-hidden="true" /> AOS v2.0 · Multi-agent research with human approval
+              <span className="engine-dot" aria-hidden="true" /> AOS v1.0 · Multi-agent research with human approval
             </p>
             <ThemeToggle />
           </div>
@@ -166,13 +166,6 @@ export function SignInPage() {
             <p className="small muted">New here? Access is by invitation: ask a workspace admin to invite you.</p>
           )}
           <ApiStatus degraded={degraded} />
-          <div className="signin-meta">
-            <ul className="signin-pillars" aria-label="System guarantees">
-              <li>Version-bound SHA-256 gates</li>
-              <li>Neon Auth + Google OIDC</li>
-              <li>ML originality guard</li>
-            </ul>
-          </div>
         </section>
 
         <section className="portal-more" aria-labelledby="portal-how">
@@ -205,7 +198,7 @@ const CAPABILITIES = [
   ],
   [
     "Style studio with a fact lock",
-    "Measure rhythm, extractive 5-gram overlap, and stylometric risk while keeping every number, quote, and citation intact.",
+    "Measure rhythm and templated phrasing, then rewrite for a reader without changing a number, quote or citation.",
   ],
 ] as const;
 

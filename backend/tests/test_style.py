@@ -237,14 +237,3 @@ def test_uniform_short_sentences_are_joined_when_that_varies_the_rhythm() -> Non
     assert result.text.startswith("Costs fell in May, and it surprised staff.")
     assert analyze(result.text).sentence_length_cv > analyze(text).sentence_length_cv
     assert [c.rules for c in result.changes] == [("rhythm",)]
-
-
-def test_sentence_splitter_keeps_quotes_terminated_before_citations() -> None:
-    text = (
-        'Raft Consensus Algorithm: "The Raft Consensus Algorithm" [1] '
-        'PostgreSQL: Documentation: 19: 13.1. Introduction: "November 19, 2026: PostgreSQL 19 Released!" [2]'
-    )
-    result = rewrite(text, "journalist")
-    lock = fact_lock(text, result.text)
-    assert lock.preserved == lock.total and lock.missing == ()
-    assert '"November 19, 2026: PostgreSQL 19 Released!"' in result.text

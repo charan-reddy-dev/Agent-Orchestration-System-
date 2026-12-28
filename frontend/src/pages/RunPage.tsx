@@ -545,7 +545,7 @@ function ReportView({ run }: { run: RunDetail }) {
             runId={run.id}
             version={shown}
             approved={decision?.decision === "approve"}
-            styleLink={{ workspaceId: run.workspace_id, runId: run.id, text: reportMarkdown(run.topic, report) }}
+            styleLink={{ workspaceId: run.workspace_id, text: reportMarkdown(run.topic, report) }}
           />
         </Card>
         <aside className="card evidence-panel" aria-label="Cited evidence">
@@ -634,7 +634,7 @@ function ExportControls({
   runId: string;
   version: number;
   approved: boolean;
-  styleLink?: { workspaceId: string; runId: string; text: string };
+  styleLink?: { workspaceId: string; text: string };
 }) {
   const exporter = useExportReport(runId);
   const copier = useCopyReport(runId);
@@ -654,7 +654,7 @@ function ExportControls({
             className="btn btn-primary"
             onClick={() =>
               navigate(`/w/${styleLink.workspaceId}/style`, {
-                state: { text: styleLink.text, source: `approved report v${version}`, runId: styleLink.runId },
+                state: { text: styleLink.text, source: `approved report v${version}` },
               })
             }
           >

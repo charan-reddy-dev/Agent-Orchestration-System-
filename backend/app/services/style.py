@@ -23,7 +23,7 @@ PERSONAS: tuple[Persona, ...] = ("journalist", "academic", "executive", "technic
 MAX_CHARS = 50_000
 _RSQUO, _LDQUO, _RDQUO = "\u2019", "\u201c", "\u201d"
 _WORD = re.compile(rf"[A-Za-z][A-Za-z'{_RSQUO}-]*|\d[\d,.]*%?")
-_SENTENCE_END = re.compile(rf"(?<=[.!?])([\"{_RDQUO}{_RSQUO})\]]*)\s+(?=[\"{_LDQUO}(\[]?[A-Z0-9])")
+_SENTENCE_END = re.compile(rf"(?<=[.!?])[\"{_RDQUO}{_RSQUO})\]]*\s+(?=[\"{_LDQUO}(\[]?[A-Z0-9])")
 # Facts that a rewrite must keep exactly: numbers (with units/percent), quoted text,
 # bracketed citations and URLs.
 _FACTS = re.compile(
@@ -551,23 +551,7 @@ def render(parts: list[Block]) -> str:
 
 def sentences(paragraph: str) -> list[str]:
     flat = re.sub(r"\s+", " ", paragraph).strip()
-    if not flat:
-        return []
-    out: list[str] = []
-    start = 0
-    for match in _SENTENCE_END.finditer(flat):
-        end = match.start() + len(match.group(1))
-        # Never split inside an open quote/bracket, or detach a trailing citation `[2]`.
-        if _inside_quote_or_brackets(flat, match.start()) or flat[match.end() : match.end() + 1] == "[":
-            continue
-        piece = flat[start:end].strip()
-        if piece:
-            out.append(piece)
-        start = match.end()
-    tail = flat[start:].strip()
-    if tail:
-        out.append(tail)
-    return out
+    return [s.strip() for s in _SENTENCE_END.split(flat) if s.strip()]
 
 
 def words(text: str) -> list[str]:
