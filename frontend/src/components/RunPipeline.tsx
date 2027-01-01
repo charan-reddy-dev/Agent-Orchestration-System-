@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 
 import type { PlanBody, RunDetail, RunEvent, RunState, RunUsage } from "../api/types";
 import { describeEvent, formatTime } from "../format";
@@ -108,10 +108,18 @@ function researchTasks(plan: PlanBody | undefined, facts: StageFacts): TaskFacts
 
 /** The run as a graph of agents and human gates, with each node's live status, time,
  *  model usage and its part of the timeline. */
-export function RunPipeline({ run, events, usage }: { run: RunDetail; events: RunEvent[]; usage?: RunUsage }) {
+export const RunPipeline = memo(function RunPipeline({
+  run,
+  events,
+  usage,
+}: {
+  run: RunDetail;
+  events: RunEvent[];
+  usage?: RunUsage;
+}) {
   const facts = useMemo(() => pipelineFacts(run, events), [run, events]);
   const [open, setOpen] = useState<StageId | null>(null);
-  const tasks = researchTasks(run.plan?.body, facts.research);
+  const tasks = useMemo(() => researchTasks(run.plan?.body, facts.research), [run.plan?.body, facts.research]);
   const lineFor = (step?: string) => usage?.lines.filter((l) => l.step === step) ?? [];
   const revisions = run.decisions.filter((d) => d.decision === "revise").length;
 
@@ -191,4 +199,4 @@ export function RunPipeline({ run, events, usage }: { run: RunDetail; events: Ru
       )}
     </section>
   );
-}
+});

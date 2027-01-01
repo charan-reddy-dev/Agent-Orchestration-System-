@@ -21,6 +21,8 @@ class BudgetReservation(CreatedAtMixin, Base):
         CheckConstraint("status IN ('reserved', 'reconciled')", name="status"),
         CheckConstraint("estimated_cost >= 0", name="estimate_non_negative"),
         Index("ix_budget_reservations_run_id", "run_id"),
+        Index("ix_budget_reservations_ws_created", "workspace_id", "created_at"),
+        Index("ix_budget_reservations_kind_status_created", "kind", "status", "created_at"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=new_id)

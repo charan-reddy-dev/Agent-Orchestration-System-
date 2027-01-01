@@ -6,7 +6,7 @@ import re
 import uuid
 from dataclasses import dataclass
 
-from sqlalchemy import func, select, text
+from sqlalchemy import delete, func, insert, select, text
 from sqlalchemy.orm import Session
 
 from app.auth.deps import Principal
@@ -196,29 +196,44 @@ def with_short_documents_whole(
     return all of its passages in order instead of only the matching ones, so nothing between
     two headings is missing (ADR 0031). Longer documents keep their best-ranked passages.
     Documents keep their rank order."""
-    out: list[ChunkHit] = []
+    if not hits:
+        return []
+    ordered_ids: list[uuid.UUID] = []
     seen: set[uuid.UUID] = set()
+    first_hit: dict[uuid.UUID, ChunkHit] = {}
+    hits_by_id: dict[uuid.UUID, list[ChunkHit]] = {}
     for hit in hits:
-        if hit.upload_id in seen:
-            continue
-        seen.add(hit.upload_id)
-        count = db.scalar(
-            select(func.count())
-            .select_from(UploadChunk)
-            .where(UploadChunk.workspace_id == workspace_id, UploadChunk.upload_id == hit.upload_id)
-        )
-        if count is not None and count <= max_passages:
-            rows = db.scalars(
-                select(UploadChunk)
-                .where(UploadChunk.workspace_id == workspace_id, UploadChunk.upload_id == hit.upload_id)
-                .order_by(UploadChunk.chunk_index)
-            ).all()
+        hits_by_id.setdefault(hit.upload_id, []).append(hit)
+        if hit.upload_id not in seen:
+            seen.add(hit.upload_id)
+            ordered_ids.append(hit.upload_id)
+            first_hit[hit.upload_id] = hit
+    counts = dict(
+        db.execute(
+            select(UploadChunk.upload_id, func.count())
+            .where(UploadChunk.workspace_id == workspace_id, UploadChunk.upload_id.in_(ordered_ids))
+            .group_by(UploadChunk.upload_id)
+        ).all()
+    )
+    short_ids = [uid for uid in ordered_ids if (cnt := counts.get(uid)) is not None and cnt <= max_passages]
+    chunks_by_id: dict[uuid.UUID, list[UploadChunk]] = {}
+    if short_ids:
+        for chunk in db.scalars(
+            select(UploadChunk)
+            .where(UploadChunk.workspace_id == workspace_id, UploadChunk.upload_id.in_(short_ids))
+            .order_by(UploadChunk.upload_id, UploadChunk.chunk_index)
+        ):
+            chunks_by_id.setdefault(chunk.upload_id, []).append(chunk)
+    out: list[ChunkHit] = []
+    for uid in ordered_ids:
+        if uid in chunks_by_id:
+            hit = first_hit[uid]
             out += [
                 ChunkHit(c.upload_id, c.chunk_index, hit.filename, hit.title, c.locator, c.text, hit.rank)
-                for c in rows
+                for c in chunks_by_id[uid]
             ]
         else:
-            out += [h for h in hits if h.upload_id == hit.upload_id]
+            out += hits_by_id[uid]
     return out
 
 
@@ -268,6 +283,51 @@ def rechunk_upload(db: Session, upload: Upload) -> tuple[int, int]:
             index += 1
     db.flush()
     return len(old), index
+
+
+def rechunk_workspace(db: Session, workspace_id: uuid.UUID) -> tuple[int, int, int]:
+    """Bulk re-chunk every upload in a workspace in 3 SQL round-trips (SELECT, DELETE, INSERT)
+    instead of 3 round-trips per document."""
+    upload_ids = db.scalars(select(Upload.id).where(Upload.workspace_id == workspace_id)).all()
+    if not upload_ids:
+        return 0, 0, 0
+    old_chunks = db.scalars(
+        select(UploadChunk)
+        .where(UploadChunk.workspace_id == workspace_id)
+        .order_by(UploadChunk.upload_id, UploadChunk.chunk_index)
+    ).all()
+    by_upload: dict[uuid.UUID, list[UploadChunk]] = {}
+    for chunk in old_chunks:
+        by_upload.setdefault(chunk.upload_id, []).append(chunk)
+    new_rows: list[dict[str, object]] = []
+    for uid in upload_ids:
+        pages: list[tuple[str | None, str]] = []
+        for chunk in by_upload.get(uid, ()):
+            page = _page(chunk.locator)
+            if pages and pages[-1][0] == page:
+                previous = pages[-1][1]
+                joiner = "\n" if _SENTENCE_FINAL.search(previous.rstrip()) else " "
+                pages[-1] = (page, previous + joiner + chunk.text)
+            else:
+                pages.append((page, chunk.text))
+        index = 0
+        for page, text_ in pages:
+            for number, passage in enumerate(split_passages(text_, limit=None), 1):
+                new_rows.append(
+                    {
+                        "upload_id": uid,
+                        "chunk_index": index,
+                        "workspace_id": workspace_id,
+                        "locator": f"{page}, passage {number}" if page else f"passage {number}",
+                        "text": passage,
+                    }
+                )
+                index += 1
+    db.execute(delete(UploadChunk).where(UploadChunk.workspace_id == workspace_id))
+    if new_rows:
+        db.execute(insert(UploadChunk), new_rows)
+    db.flush()
+    return len(upload_ids), len(old_chunks), len(new_rows)
 
 
 def short_documents(

@@ -367,7 +367,40 @@ export type StyleBlock = {
   sentence_count: number;
 };
 export type StyleChange = { before: string; after: string; rules: string[]; accepted: boolean };
-export type StyleSourceInput = { text: string } | { upload_id: string };
+export type StyleSourceInput = ({ text: string } | { upload_id: string }) & { run_id?: string };
+export type OriginalityContribution = {
+  name: string;
+  label: string;
+  value: number;
+  z_score: number;
+  weight: number;
+  log_odds_impact: number;
+};
+export type StylometricClassification = {
+  uniformity_risk_pct: number;
+  word_count: number;
+  confident: boolean;
+  model_name: string;
+  contributions: OriginalityContribution[];
+};
+export type OverlapAnalysis = {
+  overlap_pct: number;
+  self_repetition_pct: number;
+  shingle_size: number;
+  unquoted_words: number;
+  matched_words: number;
+  longest_match_words: number;
+  sources_compared: number;
+  matched_phrases: string[];
+  flagged_sentences: number[];
+};
+export type OriginalityAssessment = {
+  stylometry: StylometricClassification;
+  overlap: OverlapAnalysis;
+  overlap_target_pct: number;
+  meets_overlap_target: boolean;
+  methodology: string;
+};
 export type StyleRewrite = {
   source: string;
   persona: StylePersona;
@@ -382,6 +415,8 @@ export type StyleRewrite = {
   changes: StyleChange[];
   score_before: StyleScore;
   score_after: StyleScore;
+  originality_before?: OriginalityAssessment;
+  originality_after?: OriginalityAssessment;
   engine: { kind: "model" | "rules"; note: string };
 };
 export type StyleScore = { total: number; rhythm: number; vocabulary: number; plain: number; facts: number };
@@ -491,6 +526,8 @@ export type RunInspector = {
     citation_validity: number;
     numeric_fidelity: number | null;
     lexical_support: number | null;
+    uniformity_risk_pct?: number | null;
+    source_overlap_pct?: number | null;
     findings: Partial<Record<Severity, number>>;
     review_outcome: string | null;
     score: number;

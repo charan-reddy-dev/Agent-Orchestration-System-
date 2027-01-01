@@ -24,7 +24,7 @@ CHECKPOINT_SCHEMA = "lg"
 def checkpoint_connection(settings: Settings) -> psycopg.Connection[DictRow]:
     """Autocommit connection whose search_path is the library-owned checkpoint schema."""
     return psycopg.connect(
-        settings.libpq_url(),
+        settings.direct_libpq_url(),
         autocommit=True,
         prepare_threshold=0,
         row_factory=dict_row,

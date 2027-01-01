@@ -22,6 +22,9 @@ PUBLIC_ROUTES = {
     ("GET", "/api/v1/auth/login"),
     ("GET", "/api/v1/auth/callback"),
     ("GET", "/api/v1/auth/config"),
+    # Neon Managed Better Auth discovery and JWT exchange run before an AOS session cookie exists.
+    ("GET", "/api/v1/auth/neon/config"),
+    ("POST", "/api/v1/auth/neon/exchange"),
     ("POST", "/api/v1/access-requests"),
     # Service status for the degraded-mode banner (ADR 0035): it must work before sign-in and
     # names only a database reason code and an operator hint, no user or workspace data.

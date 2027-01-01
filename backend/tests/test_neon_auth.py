@@ -105,8 +105,8 @@ def neon_env(client: TestClient) -> Iterator[Callable[..., Ed25519PrivateKey]]:
             jwk_client=jwk_client,  # type: ignore[arg-type]
         )
         app.dependency_overrides[get_settings] = lambda: settings
-        app.dependency_overrides[_neon_auth_verifier] = (
-            lambda: verifier if settings.neon_auth_enabled else None
+        app.dependency_overrides[_neon_auth_verifier] = lambda: (
+            verifier if settings.neon_auth_enabled else None
         )
         return priv
 
@@ -207,7 +207,6 @@ def test_neon_config_and_exchange_verified_user_reads_back_me(
             workspace_id=ws.id,
             email="newmember@example.com",
             role=Role.ANALYST,
-            token_sha256="c" * 64,
             invited_by=admin.id,
             expires_at=datetime.now(UTC) + timedelta(days=7),
         )
@@ -271,7 +270,6 @@ def test_neon_exchange_enforces_email_verification_and_security_boundaries(
             workspace_id=ws.id,
             email="unverified-victim@example.com",
             role=Role.ADMIN,
-            token_sha256="d" * 64,
             invited_by=admin.id,
             expires_at=datetime.now(UTC) + timedelta(days=7),
         )
@@ -290,7 +288,7 @@ def test_neon_exchange_enforces_email_verification_and_security_boundaries(
     denied = client.post("/api/v1/auth/neon/exchange", headers={"Authorization": f"Bearer {unverified_tok}"})
     assert denied.status_code == 403
     assert db.scalar(select(func.count(User.id)).where(User.oidc_subject == "unver-1")) == 0
-    assert db.scalar(select(AuditEvent.event).order_by(AuditEvent.id.desc()).limit(1)) == "auth.denied"
+    assert db.scalar(select(AuditEvent.action).order_by(AuditEvent.id.desc()).limit(1)) == "auth.denied"
 
     # Even with dev open signup, unverified accounts NEVER claim platform_admin or accept invitations.
     neon_env(env="dev", signup_mode="open", platform_admin_emails="boss@example.com")
