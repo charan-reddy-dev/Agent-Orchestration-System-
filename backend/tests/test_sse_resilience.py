@@ -274,6 +274,10 @@ def test_concurrent_sse_streams_do_not_exhaust_tiny_pool_and_wake_on_commit(
 
             viewers = [asyncio.create_task(watch_stream()) for _ in range(20)]
             await asyncio.wait_for(all_ready.wait(), timeout=5.0)
+            # The 20th client receives its first frame right before the threadpool call exits `with sm()`.
+            deadline = time.monotonic() + 1.0
+            while engine.pool.checkedout() > 0 and time.monotonic() < deadline:
+                await asyncio.sleep(0.02)
             assert engine.pool.checkedout() == 0, "20 open SSE streams must pin 0 DB connections"
 
             # Commit a new event and drive run to terminal state in one transaction.
@@ -288,6 +292,9 @@ def test_concurrent_sse_streams_do_not_exhaust_tiny_pool_and_wake_on_commit(
             assert len(results) == 20
             for stream_events in results:
                 assert [e["type"] for e in stream_events] == ["run_created", "state_changed"]
+            deadline = time.monotonic() + 1.0
+            while engine.pool.checkedout() > 0 and time.monotonic() < deadline:
+                await asyncio.sleep(0.02)
             assert engine.pool.checkedout() == 0
 
     try:

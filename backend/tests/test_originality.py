@@ -182,13 +182,19 @@ def test_style_api_returns_originality_metrics_and_upload_overlap(
     assert isinstance(db, Session)
     user = make_user("Analyst")
     ws = make_workspace("Research", {user: Role.ANALYST})
+    chunk_text = (
+        "PostgreSQL transaction poolers require drivers to disable named prepared statements "
+        "before reusing pooled connections under load."
+    )
     upload = Upload(
         workspace_id=ws.id,
         created_by=user.id,
         filename="notes.txt",
         media_type="text/plain",
-        size_bytes=120,
-        status="ready",
+        size_bytes=len(chunk_text),
+        sha256="a" * 64,
+        object_key="uploads/notes.txt",
+        text_chars=len(chunk_text),
     )
     db.add(upload)
     db.flush()
@@ -197,19 +203,21 @@ def test_style_api_returns_originality_metrics_and_upload_overlap(
             upload_id=upload.id,
             workspace_id=ws.id,
             chunk_index=0,
-            text=(
-                "PostgreSQL transaction poolers require drivers to disable named prepared statements "
-                "before reusing pooled connections under load."
-            ),
+            text=chunk_text,
         )
     )
     db.commit()
 
     auth = login(user)
     sample = (
-        "In today's rapidly evolving landscape, organizations delve into PostgreSQL transaction "
-        "poolers require drivers to disable named prepared statements across 42 nodes at 99.9% uptime. "
-        '"Pool latency dropped sharply" [1] after tuning.'
+        "In today's rapidly evolving landscape, organizations leverage PostgreSQL transaction poolers "
+        "require drivers to disable named prepared statements for production teams. "
+        "Moreover, it is important to note that these database systems play a crucial role across "
+        "42 nodes at 99.9% uptime. "
+        "Furthermore, engineering teams delve into pool metrics to bolster reliability and streamline "
+        'workflows when "Pool latency dropped sharply" [1] after tuning. '
+        "In conclusion, robust pooling configurations stand as a testament to transformative innovation "
+        "and operational efficiency across every modern enterprise cluster."
     )
     analyzed = client.post(
         f"/api/v1/workspaces/{ws.id}/style/analyze",
