@@ -59,7 +59,7 @@ describe("AppShell", () => {
     render({ ...user, deployment: { ...user.deployment, llm_model: "llama-3.3-70b-versatile" } });
     await screen.findByText("runs page");
     expect(screen.queryByText("Demo agents")).toBeNull();
-    expect(screen.getByRole("link", { name: "Live · llama-3.3-70b-versatile" })).toHaveClass("engine-live");
+    expect(screen.getByRole("link", { name: "⚡ Live · llama-3.3-70b-versatile" })).toHaveClass("engine-live");
   });
 
   it("shows the workspace's own engine, and sends admins to its settings", async () => {
@@ -72,7 +72,7 @@ describe("AppShell", () => {
         },
       },
     ]);
-    const pill = await screen.findByRole("link", { name: "Live · gemini-4-hydrogen" });
+    const pill = await screen.findByRole("link", { name: "⚡ Live · gemini-4-hydrogen" });
     expect(pill).toHaveAttribute("href", `/w/${WS}/settings#ai-engine`);
   });
 

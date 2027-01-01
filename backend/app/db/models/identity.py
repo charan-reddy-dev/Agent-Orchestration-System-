@@ -11,12 +11,10 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Identity,
-    Index,
     String,
     Text,
     UniqueConstraint,
     func,
-    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -44,10 +42,7 @@ class Workspace(CreatedAtMixin, Base):
 
 class User(CreatedAtMixin, Base):
     __tablename__ = "users"
-    __table_args__ = (
-        UniqueConstraint("oidc_issuer", "oidc_subject"),
-        Index("ix_users_lower_email", text("lower(email)")),
-    )
+    __table_args__ = (UniqueConstraint("oidc_issuer", "oidc_subject"),)
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=new_id)
     oidc_issuer: Mapped[str] = mapped_column(Text, nullable=False)

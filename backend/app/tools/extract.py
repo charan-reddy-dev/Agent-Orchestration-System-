@@ -172,7 +172,7 @@ def extract_pdf(body: bytes, *, max_pages: int = MAX_PDF_PAGES) -> ExtractedDocu
     if result.get("error"):
         raise ExtractionError(str(result["error"]))
     pages: list[str] = result["pages"]
-    segments = [Segment(f"page {i}", norm) for i, t in enumerate(pages, 1) if (norm := _normalize(t))]
+    segments = [Segment(f"page {i}", _normalize(t)) for i, t in enumerate(pages, 1) if _normalize(t)]
     if sum(len(s.text) for s in segments) < MIN_CHARS_PER_PAGE * max(1, len(pages)):
         raise ExtractionError("no_text_layer")
     return ExtractedDocument(result.get("title") or None, segments, len(pages))

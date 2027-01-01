@@ -81,8 +81,6 @@ class VersionFidelity(BaseModel):
     review_outcome: str | None
     score: int
     text: list[str]
-    uniformity_risk_pct: float | None = None
-    source_overlap_pct: float | None = None
 
 
 def version_fidelity(
@@ -99,8 +97,6 @@ def version_fidelity(
     stated = found = 0
     checked = supported = 0
     lines: list[str] = []
-    ev_numbers: dict[str, set[str]] = {}
-    ev_words: dict[str, set[str]] = {}
     for section in draft.sections:
         lines.append(f"## {section.title}")
         for claim in section.claims:
@@ -111,29 +107,14 @@ def version_fidelity(
             resolved += sum(1 for e in claim.evidence_ids if e in evidence)
             if claim.kind != "fact":
                 continue
-            cited_nums: set[str] = set()
-            cited_words: set[str] = set()
-            for e in claim.evidence_ids:
-                text_e = evidence.get(e)
-                if text_e is None:
-                    continue
-                nums_e = ev_numbers.get(e)
-                if nums_e is None:
-                    nums_e = numbers(text_e)
-                    ev_numbers[e] = nums_e
-                cited_nums |= nums_e
-                words_e = ev_words.get(e)
-                if words_e is None:
-                    words_e = content_words(text_e)
-                    ev_words[e] = words_e
-                cited_words |= words_e
+            cited = " ".join(evidence.get(e, "") for e in claim.evidence_ids)
             claim_numbers = numbers(claim.text)
             stated += len(claim_numbers)
-            found += len(claim_numbers & cited_nums)
+            found += len(claim_numbers & numbers(cited))
             words = content_words(claim.text)
             if len(words) >= MIN_CONTENT_WORDS:
                 checked += 1
-                supported += len(words & cited_words) / len(words) >= MIN_OVERLAP
+                supported += len(words & content_words(cited)) / len(words) >= MIN_OVERLAP
     validity = resolved / refs if refs else 1.0
     numeric = found / stated if stated else None
     lexical = supported / checked if checked else None
@@ -143,16 +124,6 @@ def version_fidelity(
         + 30 * (1.0 if lexical is None else lexical)
     )
     score = max(0, min(100, round(raw - 10 * findings.get("blocker", 0) - 5 * findings.get("major", 0))))
-    prose = "\n\n".join(claim.text for section in draft.sections for claim in section.claims)
-    uniformity_risk_pct: float | None = None
-    source_overlap_pct: float | None = None
-    if prose.strip():
-        from app.services import originality
-
-        assessment = originality.analyze_originality(prose, list(evidence.values()))
-        uniformity_risk_pct = assessment.stylometry.uniformity_risk_pct
-        source_overlap_pct = assessment.overlap.overlap_pct if evidence else None
-
     return VersionFidelity(
         version=draft.report_version,
         claims=sum(len(s.claims) for s in draft.sections),
@@ -164,8 +135,6 @@ def version_fidelity(
         review_outcome=review_outcome,
         score=score,
         text=lines,
-        uniformity_risk_pct=uniformity_risk_pct,
-        source_overlap_pct=source_overlap_pct,
     )
 
 

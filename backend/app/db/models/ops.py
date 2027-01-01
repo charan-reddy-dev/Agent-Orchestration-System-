@@ -3,7 +3,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import DateTime, Index, Integer, String
+from sqlalchemy import DateTime, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, CreatedAtMixin
@@ -25,7 +25,6 @@ class RateLimitCounter(Base):
     IP addresses (they are hashed) or request content."""
 
     __tablename__ = "rate_limit_counters"
-    __table_args__ = (Index("ix_rate_limit_counters_window_start", "window_start"),)
 
     key: Mapped[str] = mapped_column(String(120), primary_key=True)
     window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)

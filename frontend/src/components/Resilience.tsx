@@ -83,14 +83,11 @@ export function ServiceBanner() {
   const status = useServiceStatus();
   const client = useQueryClient();
   const degraded = status.data?.status === "degraded";
-  const healthy = online && !degraded && !status.isError;
+  const healthy = online && !degraded;
   const wasHealthy = useRef(true);
 
   useEffect(() => {
-    if (healthy && !wasHealthy.current) {
-      void client.invalidateQueries();
-      window.dispatchEvent(new CustomEvent("aos:service-recovered"));
-    }
+    if (healthy && !wasHealthy.current) void client.invalidateQueries();
     wasHealthy.current = healthy;
   }, [healthy, client]);
 

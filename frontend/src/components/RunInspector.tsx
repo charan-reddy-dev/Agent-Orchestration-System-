@@ -1,4 +1,4 @@
-import { memo, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 
 import { useRunInspector } from "../api/hooks";
 import type { AnchorChange, RunInspector as Inspector } from "../api/types";
@@ -22,7 +22,7 @@ const scoreTone = (score: number) => (score >= 85 ? "success" : score >= 60 ? "w
 
 /** How the run got where it is (ADR 0035): fidelity of each report version and what changed
  *  between them, the execution trace, the critic's reasons and every bounded loop's budget. */
-export const RunInspector = memo(function RunInspector({ runId }: { runId: string }) {
+export function RunInspector({ runId }: { runId: string }) {
   const inspector = useRunInspector(runId);
   const [view, setView] = useState<View>("fidelity");
 
@@ -55,7 +55,7 @@ export const RunInspector = memo(function RunInspector({ runId }: { runId: strin
       {view === "budgets" && <BudgetsView data={data} />}
     </section>
   );
-});
+}
 
 function InspectorSkeleton() {
   return (
@@ -68,26 +68,13 @@ function InspectorSkeleton() {
   );
 }
 
-function useStableLines(lines: string[] | undefined): string[] | undefined {
-  const ref = useRef<string[] | undefined>(undefined);
-  if (!lines) return undefined;
-  const prev = ref.current;
-  if (prev && prev.length === lines.length && prev.every((line, i) => line === lines[i])) {
-    return prev;
-  }
-  ref.current = lines;
-  return lines;
-}
-
 function FidelityView({ data }: { data: Inspector }) {
   const versions = data.versions;
   const [pair, setPair] = useState<number>(Math.max(0, data.diffs.length - 1));
   const diff = data.diffs[pair];
   const before = versions.find((v) => v.version === diff?.from_version);
   const after = versions.find((v) => v.version === diff?.to_version);
-  const beforeText = useStableLines(before?.text);
-  const afterText = useStableLines(after?.text);
-  const rows = useMemo(() => (beforeText && afterText ? diffLines(beforeText, afterText) : []), [beforeText, afterText]);
+  const rows = useMemo(() => (before && after ? diffLines(before.text, after.text) : []), [before, after]);
 
   if (versions.length === 0) {
     return (
@@ -112,18 +99,6 @@ function FidelityView({ data }: { data: Inspector }) {
               <dd>{percent(v.numeric_fidelity)}</dd>
               <dt>Lexical support</dt>
               <dd>{percent(v.lexical_support)}</dd>
-              {v.source_overlap_pct != null && (
-                <>
-                  <dt>Extractive overlap</dt>
-                  <dd>{v.source_overlap_pct.toFixed(1)}%</dd>
-                </>
-              )}
-              {v.uniformity_risk_pct != null && (
-                <>
-                  <dt>Uniformity risk</dt>
-                  <dd>{v.uniformity_risk_pct.toFixed(1)}%</dd>
-                </>
-              )}
               <dt>Findings</dt>
               <dd>
                 {Object.keys(v.findings).length === 0

@@ -85,9 +85,8 @@ def render_markdown(
     approval: Approval | None,
     approver: str | None,
     generated_at: datetime,
-    draft: WriterOutput | None = None,
 ) -> str:
-    parsed = draft if draft is not None else WriterOutput.model_validate(report.body)
+    draft = WriterOutput.model_validate(report.body)
     approved = approval is not None and approval.decision == "approve"
     lines: list[str] = []
     if not approved:
@@ -113,7 +112,7 @@ def render_markdown(
         "**Unknown** is a question the evidence does not answer.",
         "",
     ]
-    for section in parsed.sections:
+    for section in draft.sections:
         lines += [f"## {md_text(section.title, 200)}", ""]
         for claim in section.claims:
             refs = "".join(f"[{citations[e].number}]" for e in claim.evidence_ids if e in citations)
@@ -145,13 +144,9 @@ def render_markdown(
 
 def _citations(db: Session, run_id: uuid.UUID, draft: WriterOutput) -> dict[str, _Citation]:
     order: list[str] = []
-    seen: set[str] = set()
     for section in draft.sections:
         for claim in section.claims:
-            for e in claim.evidence_ids:
-                if e not in seen:
-                    seen.add(e)
-                    order.append(e)
+            order += [e for e in claim.evidence_ids if e not in order]
     if not order:
         return {}
     rows = db.execute(
@@ -201,16 +196,14 @@ def export_report(
     topic = str(brief.body.get("topic", "")) if brief else ""
     kind = "approved" if approval is not None and approval.decision == "approve" else "draft"
     now = datetime.now(UTC)
-    draft = WriterOutput.model_validate(report.body)
     content = render_markdown(
         topic=topic,
         run_id=run.id,
         report=report,
-        citations=_citations(db, run.id, draft),
+        citations=_citations(db, run.id, WriterOutput.model_validate(report.body)),
         approval=approval,
         approver=approver,
         generated_at=now,
-        draft=draft,
     ).encode()
     export_id = uuid.uuid4()
     key = f"exports/{run.workspace_id}/{run.id}/{export_id}.md"
