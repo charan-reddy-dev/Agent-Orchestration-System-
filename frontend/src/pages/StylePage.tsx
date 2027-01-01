@@ -7,7 +7,7 @@ import type { OriginalityAssessment, StyleBlock, StylePersona, StyleReport, Styl
 import { Ring } from "../components/Ring";
 import { notify } from "../components/toast";
 import { Badge, Card } from "../components/ui";
-import { DOCX_TYPE, INLINE_MARKDOWN, docxBytes, toPlainText } from "../lib/exports";
+import { DOCX_TYPE, docxBytes, scanInlineMarkdown, toPlainText } from "../lib/exports";
 import { STYLE_SAMPLE } from "./styleSample";
 
 const PERSONAS: { value: StylePersona; label: string; hint: string }[] = [
@@ -58,20 +58,17 @@ const METRICS: Metric[] = [
 /** **bold**, `code` and http(s) links; everything else is text (never HTML). */
 function Inline({ text }: { text: string }) {
   const out: ReactNode[] = [];
-  let last = 0;
-  for (const m of text.matchAll(INLINE_MARKDOWN)) {
-    if (m.index > last) out.push(text.slice(last, m.index));
-    if (m[1] !== undefined) out.push(<strong key={m.index}>{m[1]}</strong>);
-    else if (m[2] !== undefined) out.push(<code key={m.index}>{m[2]}</code>);
-    else
+  scanInlineMarkdown(text, {
+    onText: (value) => out.push(value),
+    onBold: (value, start) => out.push(<strong key={start}>{value}</strong>),
+    onCode: (value, start) => out.push(<code key={start}>{value}</code>),
+    onLink: (label, url, start) =>
       out.push(
-        <a key={m.index} href={m[4]} target="_blank" rel="noreferrer noopener">
-          {m[3]}
+        <a key={start} href={url} target="_blank" rel="noreferrer noopener">
+          {label}
         </a>,
-      );
-    last = m.index + m[0].length;
-  }
-  if (last < text.length) out.push(text.slice(last));
+      ),
+  });
   return <>{out}</>;
 }
 
