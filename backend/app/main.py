@@ -1,3 +1,6 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 
 from app.api import access, admin, ai_config, auth, health, runs, style, uploads, workspaces
@@ -6,8 +9,17 @@ from app.errors import install_error_handlers
 from app.observability.logging import configure_logging, startup_summary
 from app.observability.middleware import RequestContextMiddleware
 from app.observability.tracing import configure_tracing
+from app.services.events import broadcaster
 from app.version import __version__
 from app.web import BodySizeLimitMiddleware, csp_header, mount_spa
+
+
+@asynccontextmanager
+async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
+    try:
+        yield
+    finally:
+        broadcaster.stop_listener()
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -24,6 +36,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         docs_url=None if prod else "/api/docs",
         redoc_url=None,
         openapi_url=None if prod else "/api/openapi.json",
+        lifespan=_lifespan,
     )
     # Added first, so it runs inside the request-context middleware (errors carry request ids).
     app.add_middleware(BodySizeLimitMiddleware, settings=get_settings)

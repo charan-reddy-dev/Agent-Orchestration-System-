@@ -165,6 +165,7 @@ class StatusResponse(BaseModel):
 
 _STATUS_CACHE_SECONDS = 5.0
 _status_cache: tuple[float, StatusResponse] | None = None
+_status_refreshing = False
 _status_lock = threading.Lock()
 
 
@@ -172,12 +173,16 @@ _status_lock = threading.Lock()
 def service_status(db: DbSession) -> StatusResponse:
     """Public service status for the SPA's degraded-mode page: whether the database is usable
     and, if not, a reason code and an operator hint. No secrets, hosts or user data. Cached
-    for a few seconds so a page polling it cannot load the database."""
-    global _status_cache
+    for a few seconds; refreshes outside the lock so a stalled DB never blocks other routes."""
+    global _status_cache, _status_refreshing
+    now = time.monotonic()
     with _status_lock:
-        now = time.monotonic()
         if _status_cache is not None and now - _status_cache[0] < _STATUS_CACHE_SECONDS:
             return _status_cache[1]
+        if _status_refreshing and _status_cache is not None:
+            return _status_cache[1]
+        _status_refreshing = True
+    try:
         diagnosis = database_diagnosis(db)
         response = StatusResponse(
             status="ok" if diagnosis is None else "degraded",
@@ -187,8 +192,12 @@ def service_status(db: DbSession) -> StatusResponse:
             if diagnosis is None
             else DatabaseStatus(ok=False, reason=diagnosis.reason, hint=diagnosis.hint),
         )
-        _status_cache = (now, response)
+        with _status_lock:
+            _status_cache = (time.monotonic(), response)
         return response
+    finally:
+        with _status_lock:
+            _status_refreshing = False
 
 
 @router.get("/metrics", include_in_schema=False, response_class=PlainTextResponse)

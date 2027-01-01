@@ -165,7 +165,7 @@ def neon_exchange(
             )
             db.commit()
             raise Forbidden("Your account is not permitted to sign in to this deployment.")
-        decision_reason = decision.reason
+        decision_reason: str | None = decision.reason
     else:
         unverified_allowed = settings.neon_auth_allow_unverified or (
             settings.env == "dev" and settings.effective_signup_mode == "open"

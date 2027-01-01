@@ -105,8 +105,8 @@ def neon_env(client: TestClient) -> Iterator[Callable[..., Ed25519PrivateKey]]:
             jwk_client=jwk_client,  # type: ignore[arg-type]
         )
         app.dependency_overrides[get_settings] = lambda: settings
-        app.dependency_overrides[_neon_auth_verifier] = (
-            lambda: verifier if settings.neon_auth_enabled else None
+        app.dependency_overrides[_neon_auth_verifier] = lambda: (
+            verifier if settings.neon_auth_enabled else None
         )
         return priv
 

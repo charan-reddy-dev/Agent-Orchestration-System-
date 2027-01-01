@@ -34,8 +34,7 @@ function AppShell({ me }: { me: Me }) {
       </a>
       <header className="topbar">
         <Link to="/" className="brand" aria-label="Agent Orchestration System home">
-          <span className="brand-mark" aria-hidden="true">◆</span>
-          <span className="brand-name">Agent Orchestration</span>
+          <span className="brand-mono">AOS</span>
         </Link>
         {current && (
           <nav className="topnav" aria-label="Workspace">
@@ -80,7 +79,7 @@ function EnginePill({ me, workspaceId, isAdmin }: { me: Me; workspaceId?: string
   const engine = useAiEngine(workspaceId).data;
   const live = engine ? engine.live : me.deployment?.agent_mode === "llm";
   const model = engine ? engine.model : me.deployment?.llm_model;
-  const text = live ? `⚡ Live${model ? ` · ${model}` : ""}` : "Demo agents";
+  const text = live ? `Live${model ? ` · ${model}` : ""}` : "Demo agents";
   const title = live
     ? `Reports are written by a language model (${engine?.label ?? model ?? "configured model"}), with citations checked in code.`
     : "This deployment uses deterministic demo agents, not a language model. Reports show the workflow, not model quality.";

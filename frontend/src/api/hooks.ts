@@ -115,13 +115,19 @@ export function useAuthConfig() {
   });
 }
 
-/** Public: Managed Neon Auth configuration for email/password sign-up and sign-in. */
+/** Public: Managed Neon Auth configuration for email/password sign-up and sign-in.
+ *  Fetched directly so the 159 KB @neon/auth SDK chunk is never downloaded unless enabled. */
 export function useNeonAuthConfig() {
   return useQuery({
     queryKey: ["neon-auth-config"],
-    queryFn: async () => {
-      const { fetchNeonAuthConfig } = await import("../lib/neonAuth");
-      return fetchNeonAuthConfig();
+    queryFn: async (): Promise<{ enabled: boolean; base_url: string | null }> => {
+      try {
+        const res = await fetch("/api/v1/auth/neon/config", { credentials: "same-origin" });
+        if (!res.ok) return { enabled: false, base_url: null };
+        return (await res.json()) as { enabled: boolean; base_url: string | null };
+      } catch {
+        return { enabled: false, base_url: null };
+      }
     },
     staleTime: Infinity,
     retry: false,
@@ -654,60 +660,196 @@ export function parseRunEvent(data: string): RunEvent | null {
 }
 
 const EVIDENCE_EVENTS = new Set(["source_collected", "source_failed", "task_completed"]);
+const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 15_000] as const;
+const EVENT_BATCH_MS = 16;
 
-/** Live run timeline over server-sent events. EventSource reconnects automatically and
- *  sends Last-Event-ID, so the server replays anything missed (FR-10). The stream of a
- *  finished run closes; bump `epoch` (e.g. after a retry) to subscribe again. */
-export function useRunEvents(runId: string, epoch = 0): { events: RunEvent[]; status: StreamStatus } {
+/** Live run timeline over server-sent events. Tracks Last-Event-ID / `?after=` cursor and
+ *  explicitly reconnects with exponential backoff (and immediately on browser `online` or
+ *  `aos:service-recovered`) if the stream closes unexpectedly. Batches rapid event frames into
+ *  a single React state commit and skips redundant invalidation storms when replaying an
+ *  already-terminal run. Bump `epoch` (e.g. after a retry) to subscribe again. */
+export function useRunEvents(
+  runId: string,
+  epoch = 0,
+  isAlreadyTerminal = false,
+): { events: RunEvent[]; status: StreamStatus } {
   const client = useQueryClient();
   const [events, setEvents] = useState<RunEvent[]>([]);
   const [status, setStatus] = useState<StreamStatus>("connecting");
   const seen = useRef(new Set<number>());
+  const lastEventIdRef = useRef(0);
+  const cleanEndRef = useRef(false);
+  const terminalRef = useRef(isAlreadyTerminal);
+  terminalRef.current = isAlreadyTerminal;
 
   useEffect(() => {
     seen.current = new Set();
+    lastEventIdRef.current = 0;
+    cleanEndRef.current = false;
     setEvents([]);
     setStatus("connecting");
-    const source = new EventSource(`/api/v1/runs/${runId}/events`, { withCredentials: true });
 
-    // Bursts of events (a worker pass emits many) trigger one coalesced refetch, not one each.
-    const pending = new Set<string>();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const refresh = (what: "run" | "evidence") => {
-      pending.add(what);
-      timer ??= setTimeout(() => {
-        if (pending.has("run")) {
-          void client.invalidateQueries({ queryKey: keys.run(runId) });
-          void client.invalidateQueries({ queryKey: ["usage", runId] });
-          void client.invalidateQueries({ queryKey: ["reviews", runId] });
-          void client.invalidateQueries({ queryKey: ["inspector", runId] });
-        }
-        if (pending.has("evidence")) {
-          void client.invalidateQueries({ queryKey: keys.evidence(runId) });
-          void client.invalidateQueries({ queryKey: ["sources", runId] });
-        }
-        pending.clear();
-        timer = undefined;
-      }, 250);
+    let disposed = false;
+    let source: EventSource | null = null;
+    let isOpen = false;
+    let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+    let batchTimer: ReturnType<typeof setTimeout> | undefined;
+    let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+    let attempt = 0;
+    let sawTerminalEventInReplay = false;
+    let eventQueue: RunEvent[] = [];
+    const pending = new Set<"run" | "evidence">();
+
+    const isKnownTerminal = () => {
+      if (terminalRef.current) return true;
+      const cached = client.getQueryData<RunDetail>(keys.run(runId));
+      return cached ? isTerminal(cached.state) : false;
     };
 
-    source.onopen = () => setStatus("live");
-    source.onerror = () => setStatus(source.readyState === EventSource.CLOSED ? "ended" : "reconnecting");
-    source.addEventListener("run_event", (message) => {
-      const event = parseRunEvent((message as MessageEvent<string>).data);
-      if (event === null || seen.current.has(event.id)) return;
-      seen.current.add(event.id);
-      setEvents((current) => [...current, event]);
-      refresh(EVIDENCE_EVENTS.has(event.type) ? "evidence" : "run");
-    });
-    source.addEventListener("end", () => {
-      source.close();
-      setStatus("ended");
-      refresh("run");
-    });
+    const shouldSkipTerminalStorm = () => {
+      if (isKnownTerminal()) return true;
+      if (!cleanEndRef.current || !sawTerminalEventInReplay) return false;
+      const queryState = client.getQueryState(keys.run(runId));
+      return queryState?.data === undefined && queryState?.fetchStatus === "fetching";
+    };
+
+    const invalidateNow = (what: "run" | "evidence") => {
+      if (what === "run") {
+        void client.invalidateQueries({ queryKey: keys.run(runId) });
+        void client.invalidateQueries({ queryKey: ["usage", runId] });
+        void client.invalidateQueries({ queryKey: ["reviews", runId] });
+        void client.invalidateQueries({ queryKey: ["inspector", runId] });
+      } else {
+        void client.invalidateQueries({ queryKey: keys.evidence(runId) });
+        void client.invalidateQueries({ queryKey: ["sources", runId] });
+      }
+    };
+
+    const flushRefresh = () => {
+      refreshTimer = undefined;
+      if (disposed || pending.size === 0) return;
+      if (shouldSkipTerminalStorm()) {
+        pending.clear();
+        return;
+      }
+      for (const what of pending) invalidateNow(what);
+      pending.clear();
+    };
+
+    const refresh = (what: "run" | "evidence") => {
+      if (isKnownTerminal()) return;
+      pending.add(what);
+      refreshTimer ??= setTimeout(flushRefresh, 250);
+    };
+
+    const flushEvents = () => {
+      batchTimer = undefined;
+      if (disposed || eventQueue.length === 0) return;
+      const batch = eventQueue;
+      eventQueue = [];
+      setEvents((current) => (current.length === 0 ? batch : [...current, ...batch]));
+    };
+
+    const scheduleReconnect = () => {
+      if (disposed || cleanEndRef.current || reconnectTimer !== undefined) return;
+      const delay = RECONNECT_DELAYS_MS[Math.min(attempt, RECONNECT_DELAYS_MS.length - 1)]!;
+      attempt += 1;
+      setStatus("reconnecting");
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = undefined;
+        connect();
+      }, delay);
+    };
+
+    const connect = () => {
+      if (disposed || cleanEndRef.current) return;
+      if (reconnectTimer !== undefined) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = undefined;
+      }
+      isOpen = false;
+      source?.close();
+      const after = lastEventIdRef.current;
+      const url = after > 0 ? `/api/v1/runs/${runId}/events?after=${after}` : `/api/v1/runs/${runId}/events`;
+      const es = new EventSource(url, { withCredentials: true });
+      source = es;
+
+      es.onopen = () => {
+        if (disposed || source !== es) return;
+        isOpen = true;
+        attempt = 0;
+        setStatus("live");
+      };
+
+      es.onerror = () => {
+        if (disposed || source !== es || cleanEndRef.current) return;
+        isOpen = false;
+        setStatus("reconnecting");
+        if (es.readyState === EventSource.CLOSED) {
+          es.close();
+          scheduleReconnect();
+        }
+      };
+
+      es.addEventListener("run_event", (message) => {
+        if (disposed || source !== es) return;
+        const event = parseRunEvent((message as MessageEvent<string>).data);
+        if (event === null || seen.current.has(event.id)) return;
+        seen.current.add(event.id);
+        if (event.id > lastEventIdRef.current) lastEventIdRef.current = event.id;
+        attempt = 0;
+        if (event.type === "state_changed" && isTerminal(String(event.payload.to ?? ""))) {
+          sawTerminalEventInReplay = true;
+        }
+        eventQueue.push(event);
+        batchTimer ??= setTimeout(flushEvents, EVENT_BATCH_MS);
+        refresh(EVIDENCE_EVENTS.has(event.type) ? "evidence" : "run");
+      });
+
+      es.addEventListener("end", () => {
+        if (disposed || source !== es) return;
+        cleanEndRef.current = true;
+        isOpen = false;
+        if (batchTimer !== undefined) {
+          clearTimeout(batchTimer);
+          batchTimer = undefined;
+        }
+        flushEvents();
+        es.close();
+        setStatus("ended");
+        if (shouldSkipTerminalStorm()) {
+          if (refreshTimer !== undefined) {
+            clearTimeout(refreshTimer);
+            refreshTimer = undefined;
+          }
+          pending.clear();
+          return;
+        }
+        refresh("run");
+      });
+    };
+
+    const reconnectNow = () => {
+      if (disposed || cleanEndRef.current) return;
+      if (source && isOpen && source.readyState !== EventSource.CLOSED) return;
+      attempt = 0;
+      setStatus("reconnecting");
+      connect();
+    };
+
+    window.addEventListener("online", reconnectNow);
+    window.addEventListener("aos:service-recovered", reconnectNow);
+    connect();
+
     return () => {
-      source.close();
-      if (timer) clearTimeout(timer);
+      disposed = true;
+      isOpen = false;
+      window.removeEventListener("online", reconnectNow);
+      window.removeEventListener("aos:service-recovered", reconnectNow);
+      source?.close();
+      if (reconnectTimer !== undefined) clearTimeout(reconnectTimer);
+      if (batchTimer !== undefined) clearTimeout(batchTimer);
+      if (refreshTimer !== undefined) clearTimeout(refreshTimer);
     };
   }, [runId, client, epoch]);
 

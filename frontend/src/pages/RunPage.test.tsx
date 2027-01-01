@@ -189,7 +189,7 @@ describe("RunPage", () => {
       { path: "runs/:runId", element: <RunPage /> },
       { path: "w/:workspaceId/style", element: <StyleTarget /> },
     ] }], `/runs/${RUN}`);
-    await userEvent.setup().click(await screen.findByRole("button", { name: "✨ Open in Style studio" }));
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Open in Style studio" }));
     expect(await screen.findByTestId("handed")).toHaveTextContent(
       "approved report v1|# Compare search tools ## Summary Tool A supports SSO. [1]",
     );
@@ -325,5 +325,27 @@ describe("RunPage", () => {
     expect(await screen.findByTestId("export-status")).toHaveTextContent("Saved report.md");
     expect(calls.some((c) => c.method === "POST" && c.url.endsWith("/versions/2/export"))).toBe(true);
     expect(click).toHaveBeenCalledOnce();
+  });
+
+  it("fetches /usage only once when RunPage and CostCard mount together", async () => {
+    const detail = run({ state: "SUCCEEDED", pending_decision: null });
+    const calls = renderRun("analyst", detail, [
+      {
+        path: `/api/v1/runs/${RUN}/usage`,
+        body: {
+          currency: "USD",
+          budget: "1.00",
+          committed: "0.05",
+          reconciled: "0.05",
+          outstanding: "0",
+          uncertain: "0",
+          price_schedules: [],
+          lines: [],
+          note: "Estimated",
+        },
+      },
+    ]);
+    await screen.findByText(/of \$1\.0000 committed/);
+    expect(calls.filter((c) => c.url === `/api/v1/runs/${RUN}/usage`)).toHaveLength(1);
   });
 });
