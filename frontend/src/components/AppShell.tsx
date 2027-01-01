@@ -33,7 +33,7 @@ function AppShell({ me }: { me: Me }) {
         Skip to content
       </a>
       <header className="topbar">
-        <Link to="/" className="brand" aria-label="Agent Orchestration System home">
+        <Link to="/" className="brand" aria-label="AOS — Agent Orchestration System home">
           <span className="brand-mono">AOS</span>
         </Link>
         {current && (
