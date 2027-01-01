@@ -5,13 +5,15 @@ Validation and the bounded repair loop live in our code (app/agents/structured.p
 the provider. Errors are classified so only transient failures are retried by the worker.
 """
 
+import sys
 from dataclasses import dataclass
-from typing import Any, Protocol
-
-import openai
+from typing import TYPE_CHECKING, Any, Protocol
 
 from app.config import Settings
 from app.workflow.errors import StepFailed, TransientError
+
+if TYPE_CHECKING:
+    import openai
 
 
 @dataclass(frozen=True)
@@ -63,6 +65,8 @@ class OpenAICompatibleLlm:
         elif settings.llm_api_style == "azure":
             if not settings.llm_azure_endpoint or settings.llm_api_key is None:
                 raise RuntimeError("Azure OpenAI needs AOS_LLM_AZURE_ENDPOINT and AOS_LLM_API_KEY")
+            import openai
+
             self._client = openai.AzureOpenAI(
                 azure_endpoint=settings.llm_azure_endpoint,
                 api_key=settings.llm_api_key.get_secret_value(),
@@ -72,6 +76,8 @@ class OpenAICompatibleLlm:
             )
             self.name = "azure-openai"
         else:
+            import openai
+
             key = api_key or (
                 settings.llm_api_key.get_secret_value()
                 if settings.llm_api_key
@@ -98,22 +104,29 @@ class OpenAICompatibleLlm:
             kwargs["response_format"] = {"type": "json_object"}
         try:
             completion = self._client.chat.completions.create(**kwargs)
-        except openai.APITimeoutError as exc:
-            raise TransientError("model provider timeout") from exc
-        except openai.APIConnectionError as exc:
-            raise TransientError("model provider unreachable") from exc
-        except openai.RateLimitError as exc:
-            raise TransientError("model provider rate limit", retry_after=_retry_after(exc)) from exc
-        except openai.InternalServerError as exc:
-            raise TransientError(
-                f"model provider HTTP {exc.status_code}", retry_after=_retry_after(exc)
-            ) from exc
-        except openai.APIStatusError as exc:
-            # 400/401/403/404/422: configuration or request errors; retrying cannot help.
-            raise StepFailed(
-                "model",
-                f"model provider rejected the request (HTTP {exc.status_code}: {_detail(exc, self._client)})",
-            ) from exc
+        except Exception as exc:
+            if "openai" not in sys.modules:
+                raise
+            import openai
+
+            if isinstance(exc, openai.APITimeoutError):
+                raise TransientError("model provider timeout") from exc
+            if isinstance(exc, openai.APIConnectionError):
+                raise TransientError("model provider unreachable") from exc
+            if isinstance(exc, openai.RateLimitError):
+                raise TransientError("model provider rate limit", retry_after=_retry_after(exc)) from exc
+            if isinstance(exc, openai.InternalServerError):
+                raise TransientError(
+                    f"model provider HTTP {exc.status_code}", retry_after=_retry_after(exc)
+                ) from exc
+            if isinstance(exc, openai.APIStatusError):
+                # 400/401/403/404/422: configuration or request errors; retrying cannot help.
+                raise StepFailed(
+                    "model",
+                    "model provider rejected the request "
+                    f"(HTTP {exc.status_code}: {_detail(exc, self._client)})",
+                ) from exc
+            raise
         choice = completion.choices[0] if completion.choices else None
         text = (choice.message.content or "") if choice else ""
         usage = completion.usage

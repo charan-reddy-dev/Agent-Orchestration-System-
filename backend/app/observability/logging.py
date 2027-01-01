@@ -22,7 +22,7 @@ _STANDARD_ATTRS = set(vars(logging.makeLogRecord({}))) | {
     "taskName",
 }
 
-_SECRET_PATTERNS = [
+_SECRET_PATTERNS_BEFORE_URL = [
     (re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._\-+/=]{8,}"), r"\1[REDACTED]"),
     (
         re.compile(
@@ -31,17 +31,31 @@ _SECRET_PATTERNS = [
         ),
         r"\1[REDACTED]",
     ),
-    (
-        re.compile(r"(postgres(?:ql)?(?:\+psycopg)?://[^:/\s@]+:)[^@\s]+(@)"),
-        r"\1[REDACTED]\2",
-    ),
+]
+_PG_URL = re.compile(r"(postgres(?:ql)?(?:\+psycopg)?://)(\S+)")
+_SECRET_PATTERNS_AFTER_URL = [
     (re.compile(r"\b(sk-|tvly-|gsk_)[A-Za-z0-9_\-]{8,}"), r"\1[REDACTED]"),
 ]
 _SENSITIVE_KEYS = re.compile(r"(?i)(password|secret|token|api[_-]?key|authorization|cookie|code_verifier)")
 
 
+def _redact_pg_url(match: re.Match[str]) -> str:
+    prefix, rest = match.group(1), match.group(2)
+    at = rest.find("@")
+    if at == -1:
+        return match.group(0)
+    colon = rest.find(":", 0, at)
+    if colon <= 0 or colon == at - 1 or "/" in rest[:colon]:
+        return match.group(0)
+    return f"{prefix}{rest[: colon + 1]}[REDACTED]{rest[at:]}"
+
+
 def redact(text: str) -> str:
-    for pattern, replacement in _SECRET_PATTERNS:
+    for pattern, replacement in _SECRET_PATTERNS_BEFORE_URL:
+        text = pattern.sub(replacement, text)
+    if "://" in text and "@" in text:
+        text = _PG_URL.sub(_redact_pg_url, text)
+    for pattern, replacement in _SECRET_PATTERNS_AFTER_URL:
         text = pattern.sub(replacement, text)
     return text
 
