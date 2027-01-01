@@ -43,12 +43,6 @@ class AccessRequest(CreatedAtMixin, Base):
             unique=True,
             postgresql_where=text("status = 'pending'"),
         ),
-        Index(
-            "ix_access_requests_decided_partial",
-            "decided_at",
-            postgresql_where=text("status != 'pending'"),
-            sqlite_where=text("status != 'pending'"),
-        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=new_id)

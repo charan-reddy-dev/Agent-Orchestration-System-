@@ -95,55 +95,9 @@ export function AgentsPage() {
           <EngineCard workspaceId={workspaceId} me={me} />
         </div>
       )}
-
-      <Card title="Verified engineering benchmarks" className="bench-card">
-        <p className="small muted" style={{ marginTop: 0 }}>
-          Measured locally before and after optimization across SQL, CPU text pipelines, SSE streaming, and React
-          rendering (reproducible scripts included in repository benchmarks).
-        </p>
-        <div className="bench-grid">
-          {BENCHMARKS.map(([coord, value, label, detail]) => (
-            <div key={coord} className="bench-tile">
-              <span className="card-coord">{coord}</span>
-              <p className="bench-value text-cyan-gradient">{value}</p>
-              <p className="bench-label">{label}</p>
-              <p className="small muted" style={{ margin: 0 }}>
-                {detail}
-              </p>
-            </div>
-          ))}
-        </div>
-      </Card>
     </div>
   );
 }
-
-const BENCHMARKS = [
-  [
-    "B1 / SSE STREAM",
-    "67.2x",
-    "Faster commit-to-client push",
-    "537.1 ms polling → 8.0 ms post-commit wakeup; 0 pinned DB conns across 30 concurrent viewers.",
-  ],
-  [
-    "B2 / LARGE DIFF",
-    "128.3x",
-    "Prefix/suffix + linear Myers",
-    "600-line early insert 15.9 ms → 0.12 ms; fixes 99.6% false diff corruption above 400k cells.",
-  ],
-  [
-    "B3 / UPLOADS SQL",
-    "484x+",
-    "Single-query workspace list",
-    "1,001 N+1 queries (51.1 s @ 50 ms RTT) reduced to 1 paginated JOIN query; bulk 3-query reindex.",
-  ],
-  [
-    "B4 / ORIGINALITY ML",
-    "1.00 AUC",
-    "L2 Logistic Regression CV",
-    "6 scale-invariant stylometric features (Brier 0.0239) + unquoted 5-gram < 8% overlap target.",
-  ],
-] as const;
 
 /** The engine this workspace's agents use, and a live diagnostic for admins. */
 function EngineCard({ workspaceId, me }: { workspaceId: string; me: Me }) {

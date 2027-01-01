@@ -4,7 +4,7 @@ from functools import lru_cache
 from sqlalchemy import Engine, create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.config import Settings, get_settings, is_neon_pooled_url
+from app.config import Settings, get_settings
 
 
 @lru_cache
@@ -15,22 +15,15 @@ def get_engine() -> Engine:
 def build_engine(settings: Settings) -> Engine:
     """One pool per process (API, worker). Size it with AOS_DB_POOL_SIZE / AOS_DB_MAX_OVERFLOW
     against the database plan's connection limit (docs/operations/deploy-render.md)."""
-    url = settings.sqlalchemy_url()
-    connect_args: dict[str, object] = {
-        "application_name": "aos-api",
-        "connect_timeout": settings.db_connect_timeout_seconds,
-    }
-    if is_neon_pooled_url(url):
-        # Neon's `-pooler` endpoints run PgBouncer transaction pooling, which requires disabling
-        # server-side prepared statements in psycopg 3.
-        connect_args["prepare_threshold"] = 0
     return create_engine(
-        url,
+        settings.sqlalchemy_url(),
         pool_pre_ping=True,
-        pool_recycle=300,
         pool_size=settings.db_pool_size,
         max_overflow=settings.db_max_overflow,
-        connect_args=connect_args,
+        connect_args={
+            "application_name": "aos-api",
+            "connect_timeout": settings.db_connect_timeout_seconds,
+        },
     )
 
 

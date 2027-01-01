@@ -1,9 +1,8 @@
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import type { RunInspector as Inspector } from "../api/types";
-import * as diffModule from "../lib/diff";
 import { mockFetch, renderRoutes } from "../test/utils";
 import { RunInspector } from "./RunInspector";
 
@@ -54,8 +53,6 @@ const INSPECTOR: Inspector = {
       citation_validity: 1,
       numeric_fidelity: 0.5,
       lexical_support: 1,
-      uniformity_risk_pct: 61.5,
-      source_overlap_pct: 14.2,
       findings: { blocker: 1 },
       review_outcome: "revise",
       score: 75,
@@ -101,8 +98,6 @@ describe("RunInspector", () => {
   it("scores each version and shows what the revision changed", async () => {
     show();
     expect(await screen.findByTestId("fidelity-v1")).toHaveTextContent("75/100");
-    expect(screen.getByTestId("fidelity-v1")).toHaveTextContent("14.2%");
-    expect(screen.getByTestId("fidelity-v1")).toHaveTextContent("61.5%");
     expect(screen.getByTestId("fidelity-v2")).toHaveTextContent("100/100");
     expect(screen.getByTestId("anchor-summary")).toHaveTextContent("Anchors preserved 2/3 (67%)");
     expect(screen.getByTestId("anchor-summary")).toHaveTextContent("every removal was asked for");
@@ -156,35 +151,5 @@ describe("RunInspector", () => {
   it("explains a failure to load", async () => {
     show({ error: { code: "not_found", message: "Run not found", request_id: "r9" } }, 404);
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not load the inspector");
-  });
-
-  it("skips recomputing diffLines when inspector refetches with unchanged text arrays", async () => {
-    const spy = vi.spyOn(diffModule, "diffLines");
-    const first = structuredClone(INSPECTOR);
-    const second = structuredClone(INSPECTOR);
-    let current = first;
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => new Response(JSON.stringify(current), { status: 200, headers: { "Content-Type": "application/json" } })),
-    );
-    const { QueryClientProvider } = await import("@tanstack/react-query");
-    const { createQueryClient } = await import("../api/queryClient");
-    const { render } = await import("@testing-library/react");
-    const client = createQueryClient();
-    client.setDefaultOptions({ queries: { retry: false } });
-    render(
-      <QueryClientProvider client={client}>
-        <RunInspector runId={RUN} />
-      </QueryClientProvider>,
-    );
-    await screen.findByTestId("fidelity-v1");
-    expect(spy).toHaveBeenCalledTimes(1);
-
-    // Refetch returns a brand-new Inspector object with identical before/after text lines.
-    current = second;
-    await client.refetchQueries({ queryKey: ["inspector", RUN] });
-    expect(spy).toHaveBeenCalledTimes(1);
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
   });
 });

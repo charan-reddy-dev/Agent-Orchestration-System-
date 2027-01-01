@@ -15,7 +15,7 @@ from app.policy.permissions import Action, is_allowed
 from app.services.audit import audit
 from app.services.ratelimit import user_limit
 from app.services.retention import delete_upload as remove_upload
-from app.services.uploads import ingest_upload, rechunk_workspace, search_chunks
+from app.services.uploads import ingest_upload, rechunk_upload, search_chunks
 from app.storage import get_object_store
 
 router = APIRouter(prefix="/api/v1/workspaces/{workspace_id}/uploads", tags=["uploads"])
@@ -90,43 +90,12 @@ async def create_upload(
 
 @router.get("", response_model=list[UploadOut])
 def list_uploads(
-    access: Annotated[WorkspaceAccess, Depends(workspace_access(Action.WORKSPACE_READ))],
-    db: DbSession,
-    limit: Annotated[int, Query(ge=1, le=500)] = 100,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    access: Annotated[WorkspaceAccess, Depends(workspace_access(Action.WORKSPACE_READ))], db: DbSession
 ) -> list[UploadOut]:
-    chunk_counts = (
-        select(UploadChunk.upload_id, func.count().label("n"))
-        .where(UploadChunk.workspace_id == access.workspace_id)
-        .group_by(UploadChunk.upload_id)
-        .subquery()
+    uploads = db.scalars(
+        select(Upload).where(Upload.workspace_id == access.workspace_id).order_by(Upload.created_at.desc())
     )
-    rows = db.execute(
-        select(Upload, func.coalesce(chunk_counts.c.n, 0), User.display_name)
-        .outerjoin(chunk_counts, chunk_counts.c.upload_id == Upload.id)
-        .outerjoin(User, User.id == Upload.created_by)
-        .where(Upload.workspace_id == access.workspace_id)
-        .order_by(Upload.created_at.desc())
-        .offset(offset)
-        .limit(limit)
-    ).all()
-    return [
-        UploadOut(
-            id=u.id,
-            filename=u.filename,
-            title=u.title,
-            media_type=u.media_type,
-            size_bytes=u.size_bytes,
-            sha256=u.sha256,
-            pages=u.pages,
-            text_chars=u.text_chars,
-            chunks=int(chunks or 0),
-            uploaded_by=display_name or "unknown",
-            uploaded_by_id=u.created_by,
-            created_at=u.created_at,
-        )
-        for u, chunks, display_name in rows
-    ]
+    return [_out(db, u) for u in uploads]
 
 
 @router.get("/search", response_model=list[ChunkHitOut])
@@ -155,16 +124,20 @@ def reindex_uploads(
 ) -> ReindexOut:
     """Re-chunk this workspace's documents with sentence-aware chunking (ADR 0031). Evidence
     already cited by runs keeps its own copy and is not changed."""
-    docs, before, after = rechunk_workspace(db, access.workspace_id)
+    uploads = db.scalars(select(Upload).where(Upload.workspace_id == access.workspace_id)).all()
+    before = after = 0
+    for upload in uploads:
+        old, new = rechunk_upload(db, upload)
+        before, after = before + old, after + new
     audit(
         db,
         "upload.reindex",
         actor_user_id=access.principal.user_id,
         workspace_id=access.workspace_id,
-        details={"documents": docs, "passages_before": before, "passages_after": after},
+        details={"documents": len(uploads), "passages_before": before, "passages_after": after},
     )
     db.commit()
-    return ReindexOut(documents=docs, passages_before=before, passages_after=after)
+    return ReindexOut(documents=len(uploads), passages_before=before, passages_after=after)
 
 
 def _get(db: DbSession, workspace_id: uuid.UUID, upload_id: uuid.UUID) -> Upload:

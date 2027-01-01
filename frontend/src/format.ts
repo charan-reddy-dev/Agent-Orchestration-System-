@@ -130,25 +130,16 @@ function describeEventBody(event: RunEvent): string {
   }
 }
 
-const DATE_TIME_FORMAT = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
-const DATE_FORMAT = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
-const TIME_FORMAT = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-
-function formatWith(formatter: Intl.DateTimeFormat, iso: string): string {
-  const date = new Date(iso);
-  return Number.isNaN(date.getTime()) ? "Invalid Date" : formatter.format(date);
-}
-
 export function formatDateTime(iso: string): string {
-  return formatWith(DATE_TIME_FORMAT, iso);
+  return new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
 
 export function formatDate(iso: string): string {
-  return formatWith(DATE_FORMAT, iso);
+  return new Date(iso).toLocaleDateString(undefined, { dateStyle: "medium" });
 }
 
 export function formatTime(iso: string): string {
-  return formatWith(TIME_FORMAT, iso);
+  return new Date(iso).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
 export const ROLE_LABELS: Record<Role, string> = { analyst: "Analyst", reviewer: "Reviewer", admin: "Admin" };

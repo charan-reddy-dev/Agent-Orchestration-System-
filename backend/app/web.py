@@ -17,7 +17,6 @@ _UPLOAD_PATH = re.compile(r"^/api/v1/workspaces/[^/]+/uploads/?$")
 _BODY_METHODS = frozenset({"POST", "PUT", "PATCH"})
 UPLOAD_OVERHEAD_BYTES = 1_000_000  # multipart boundaries and headers around the file
 
-
 # Same policy the nginx front end uses (docker-compose); the SPA needs nothing external
 # unless Managed Neon Auth is configured.
 def csp_header(settings: Settings | None = None) -> str:
@@ -25,10 +24,7 @@ def csp_header(settings: Settings | None = None) -> str:
     if settings is not None and (origin := settings.neon_auth_origin):
         connect = f"'self' {origin}"
     return (
-        "default-src 'self'; img-src 'self' data:; "
-        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-        "font-src 'self' https://fonts.gstatic.com data:; "
-        "script-src 'self'; "
+        "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; "
         f"connect-src {connect}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
     )
 

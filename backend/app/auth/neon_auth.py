@@ -88,9 +88,15 @@ class NeonAuthVerifier:
 
         if "aud" in payload and payload["aud"] is not None:
             aud = payload["aud"]
-            valid_aud = (isinstance(aud, str) and aud.rstrip("/") in self.expected_issuers) or (
-                isinstance(aud, list)
-                and any(isinstance(item, str) and item.rstrip("/") in self.expected_issuers for item in aud)
+            valid_aud = (
+                (isinstance(aud, str) and aud.rstrip("/") in self.expected_issuers)
+                or (
+                    isinstance(aud, list)
+                    and any(
+                        isinstance(item, str) and item.rstrip("/") in self.expected_issuers
+                        for item in aud
+                    )
+                )
             )
             if not valid_aud:
                 raise NeonAuthError("Neon Auth token audience mismatch")

@@ -101,53 +101,37 @@ export function AgentFlow({
   label?: string;
 }) {
   return (
-    <>
-      <ol className={`flow ${onSelect ? "flow-interactive" : ""}`} aria-label={label}>
-        {FLOW.map((step, index) => {
-          const body = (
-            <>
-              <span className="flow-index" aria-hidden="true">
-                {index + 1}
-              </span>
-              <span className="flow-text">
-                <span className="flow-head-line">
-                  <span className="flow-name">{step.name}</span>
-                  {step.kind === "human" && <span className="flow-gate">Gate</span>}
-                </span>
-                <span className="flow-short">{step.short}</span>
-              </span>
-            </>
-          );
-          return (
-            <li key={step.id} className={`flow-step flow-${step.kind}${step.id === "reviewer" ? " flow-loop" : ""}`}>
-              {onSelect ? (
-                <button
-                  type="button"
-                  className="flow-node"
-                  aria-pressed={selected === step.id}
-                  onClick={() => onSelect(step.id)}
-                >
-                  {body}
-                </button>
-              ) : (
-                <span className="flow-node">{body}</span>
-              )}
-              {index < FLOW.length - 1 && <span className="flow-edge" aria-hidden="true" />}
-            </li>
-          );
-        })}
-      </ol>
-      <div className="flow-loops" aria-label="Revision and rejection feedback loops">
-        <span className="flow-loop-pill">
-          <strong>2 → 1</strong> Plan rejection or revision returns to Planner
-        </span>
-        <span className="flow-loop-pill">
-          <strong>5 → 3/4</strong> Evidence or claim checks loop before sign-off
-        </span>
-        <span className="flow-loop-pill">
-          <strong>6 → 4</strong> Reviewer edits send report back to Writer
-        </span>
-      </div>
-    </>
+    <ol className={`flow ${onSelect ? "flow-interactive" : ""}`} aria-label={label}>
+      {FLOW.map((step, index) => {
+        const body = (
+          <>
+            <span className="flow-index" aria-hidden="true">
+              {step.kind === "human" ? "✓" : index + 1}
+            </span>
+            <span className="flow-text">
+              <span className="flow-name">{step.name}</span>
+              <span className="flow-short">{step.short}</span>
+            </span>
+          </>
+        );
+        return (
+          <li key={step.id} className={`flow-step flow-${step.kind}${step.id === "reviewer" ? " flow-loop" : ""}`}>
+            {onSelect ? (
+              <button
+                type="button"
+                className="flow-node"
+                aria-pressed={selected === step.id}
+                onClick={() => onSelect(step.id)}
+              >
+                {body}
+              </button>
+            ) : (
+              <span className="flow-node">{body}</span>
+            )}
+            {index < FLOW.length - 1 && <span className="flow-edge" aria-hidden="true" />}
+          </li>
+        );
+      })}
+    </ol>
   );
 }

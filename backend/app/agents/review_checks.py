@@ -87,28 +87,16 @@ def content_words(text: str) -> set[str]:
 
 def deterministic_findings(draft: WriterOutput, evidence: dict[str, EvidenceView]) -> list[ReviewFinding]:
     findings: list[ReviewFinding] = []
-    ev_numbers: dict[str, set[str]] = {}
-    ev_words: dict[str, set[str]] = {}
     for section in draft.sections:
         for claim in section.claims:
-            if claim.kind != "fact":
+            if claim.kind not in ("fact", "inference"):
                 continue
-            cited_nums: set[str] = set()
-            cited_words: set[str] = set()
-            for e in claim.evidence_ids:
-                item = evidence.get(e)
-                if item is None:
-                    continue
-                nums_e = ev_numbers.get(e)
-                if nums_e is None:
-                    text_e = f"{item.title or ''} {item.text}"
-                    nums_e = numbers(text_e)
-                    ev_numbers[e] = nums_e
-                    ev_words[e] = content_words(text_e)
-                cited_nums |= nums_e
-                cited_words |= ev_words[e]
-            missing_numbers = sorted(numbers(claim.text) - cited_nums)
-            if missing_numbers:
+            # Claims may name their source, so titles count as cited text.
+            cited = " ".join(
+                f"{evidence[e].title or ''} {evidence[e].text}" for e in claim.evidence_ids if e in evidence
+            )
+            missing_numbers = sorted(numbers(claim.text) - numbers(cited))
+            if missing_numbers and claim.kind == "fact":
                 findings.append(
                     ReviewFinding(
                         finding_id=f"d-num-{claim.claim_id}"[:64],
@@ -125,8 +113,8 @@ def deterministic_findings(draft: WriterOutput, evidence: dict[str, EvidenceView
                 )
                 continue
             words = content_words(claim.text)
-            if len(words) >= MIN_CONTENT_WORDS:
-                overlap = len(words & cited_words) / len(words)
+            if claim.kind == "fact" and len(words) >= MIN_CONTENT_WORDS:
+                overlap = len(words & content_words(cited)) / len(words)
                 if overlap < MIN_OVERLAP:
                     findings.append(
                         ReviewFinding(

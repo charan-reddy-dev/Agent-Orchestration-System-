@@ -22,7 +22,7 @@ def include_object(obj, name, type_, reflected, compare_to):  # type: ignore[no-
 
 def run_migrations_offline() -> None:
     context.configure(
-        url=get_settings().direct_sqlalchemy_url(),
+        url=get_settings().sqlalchemy_url(),
         target_metadata=target_metadata,
         literal_binds=True,
         include_object=include_object,
@@ -37,7 +37,7 @@ def run_migrations_online() -> None:
     if connectable is None:
         settings = get_settings()
         engine = engine_from_config(
-            {"sqlalchemy.url": settings.direct_sqlalchemy_url()},
+            {"sqlalchemy.url": settings.sqlalchemy_url()},
             prefix="sqlalchemy.",
             poolclass=pool.NullPool,
             connect_args={"connect_timeout": settings.db_connect_timeout_seconds},
