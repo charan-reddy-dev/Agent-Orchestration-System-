@@ -1,7 +1,7 @@
 """Runs API: create (idempotent), list, inspect, timeline, live events (SSE), decisions."""
 
-import asyncio
 import json
+import time
 import uuid
 from collections.abc import AsyncIterator
 from datetime import datetime
@@ -19,6 +19,7 @@ from app.auth.deps import (
     CurrentPrincipal,
     DbSession,
     Principal,
+    StreamPrincipal,
     WorkspaceAccess,
     check_workspace_access,
 )
@@ -45,6 +46,7 @@ from app.db.models import Brief as BriefRow
 from app.db.session import get_sessionmaker
 from app.errors import NotFound
 from app.policy.permissions import Action
+from app.services.events import broadcaster
 from app.services.exports import export_report
 from app.services.inspector import InspectorOut, inspect_run
 from app.services.personal import is_sample
@@ -746,7 +748,7 @@ def _event_out(event: RunEvent) -> EventOut:
 async def stream_events(
     run_id: uuid.UUID,
     request: Request,
-    principal: CurrentPrincipal,
+    principal: StreamPrincipal,
     settings: AppSettings,
     after: Annotated[int, Query(ge=0)] = 0,
     last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
@@ -762,28 +764,55 @@ async def stream_events(
             events = [_event_out(e) for e in _events_after(db, run_id, position, 200)]
             return events, RunState(run.state) in TERMINAL_STATES
 
-    await run_in_threadpool(poll, cursor)  # authorize before the 200 response starts
+    sub = broadcaster.subscribe(run_id)
+    try:
+        initial_events, initial_terminal = await run_in_threadpool(poll, cursor)
+    except BaseException:
+        broadcaster.unsubscribe(sub)
+        raise
 
     async def generate() -> AsyncIterator[str]:
-        position, idle = cursor, 0
-        yield "retry: 3000\n\n"
-        while not await request.is_disconnected():
-            try:
-                events, terminal = await run_in_threadpool(poll, position)
-            except NotFound:
-                yield 'event: end\ndata: {"reason": "access revoked"}\n\n'
-                return
-            for event in events:
-                position = event.id
-                data = json.dumps(event.model_dump(mode="json"))
-                yield f"id: {event.id}\nevent: run_event\ndata: {data}\n\n"
-            if terminal and not events:
-                yield 'event: end\ndata: {"reason": "terminal"}\n\n'
-                return
-            idle = 0 if events else idle + 1
-            if idle and idle % max(1, int(15 / settings.sse_poll_seconds)) == 0:
-                yield ": keepalive\n\n"
-            await asyncio.sleep(settings.sse_poll_seconds)
+        try:
+            position = cursor
+            events, terminal = initial_events, initial_terminal
+            last_activity = time.monotonic()
+            keepalive_seconds = max(15.0, settings.sse_poll_seconds)
+            if not terminal:
+                broadcaster.ensure_listener(settings)
+            yield "retry: 3000\n\n"
+            first_batch = True
+            while not await request.is_disconnected():
+                if not first_batch:
+                    sub.event.clear()
+                    try:
+                        events, terminal = await run_in_threadpool(poll, position)
+                    except NotFound:
+                        yield 'event: end\ndata: {"reason": "access revoked"}\n\n'
+                        return
+                first_batch = False
+                for event in events:
+                    position = event.id
+                    data = json.dumps(event.model_dump(mode="json"))
+                    yield f"id: {event.id}\nevent: run_event\ndata: {data}\n\n"
+                if events:
+                    last_activity = time.monotonic()
+                if terminal and len(events) < 200:
+                    yield 'event: end\ndata: {"reason": "terminal"}\n\n'
+                    return
+                if len(events) == 200:
+                    continue
+                if settings.sse_poll_seconds < 1.0:
+                    wait_s = settings.sse_poll_seconds
+                elif broadcaster.listener_healthy:
+                    wait_s = 15.0
+                else:
+                    wait_s = min(settings.sse_poll_seconds, 15.0)
+                woken = await broadcaster.wait(sub, timeout=wait_s)
+                if not woken and time.monotonic() - last_activity >= keepalive_seconds - 0.05:
+                    yield ": keepalive\n\n"
+                    last_activity = time.monotonic()
+        finally:
+            broadcaster.unsubscribe(sub)
 
     return StreamingResponse(
         generate(),

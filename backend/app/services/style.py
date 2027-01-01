@@ -14,7 +14,7 @@ import re
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from statistics import mean, pstdev
+from statistics import mean
 from typing import Literal
 
 Persona = Literal["journalist", "academic", "executive", "technical"]
@@ -23,7 +23,7 @@ PERSONAS: tuple[Persona, ...] = ("journalist", "academic", "executive", "technic
 MAX_CHARS = 50_000
 _RSQUO, _LDQUO, _RDQUO = "\u2019", "\u201c", "\u201d"
 _WORD = re.compile(rf"[A-Za-z][A-Za-z'{_RSQUO}-]*|\d[\d,.]*%?")
-_SENTENCE_END = re.compile(rf"(?<=[.!?])[\"{_RDQUO}{_RSQUO})\]]*\s+(?=[\"{_LDQUO}(\[]?[A-Z0-9])")
+_SENTENCE_END = re.compile(rf"(?<=[.!?])([\"{_RDQUO}{_RSQUO})\]]*)\s+(?=[\"{_LDQUO}(\[]?[A-Z0-9])")
 # Facts that a rewrite must keep exactly: numbers (with units/percent), quoted text,
 # bracketed citations and URLs.
 _FACTS = re.compile(
@@ -549,9 +549,61 @@ def render(parts: list[Block]) -> str:
     return "\n".join(block.render() for block in parts)
 
 
+class _QuoteBracketScanner:
+    """O(N) incremental tracker equivalent to scanning text[:index] for open quotes/brackets."""
+
+    __slots__ = ("_dquote", "_lbrack", "_ldquo", "_lparen", "_pos", "_rbrack", "_rdquo", "_rparen", "_text")
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+        self._pos = 0
+        self._dquote = 0
+        self._ldquo = 0
+        self._rdquo = 0
+        self._lbrack = 0
+        self._rbrack = 0
+        self._lparen = 0
+        self._rparen = 0
+
+    def is_inside(self, index: int) -> bool:
+        if index > self._pos:
+            seg = self._text[self._pos : index]
+            self._dquote += seg.count('"')
+            self._ldquo += seg.count("“")
+            self._rdquo += seg.count("”")
+            self._lbrack += seg.count("[")
+            self._rbrack += seg.count("]")
+            self._lparen += seg.count("(")
+            self._rparen += seg.count(")")
+            self._pos = index
+        return (
+            (self._dquote & 1) == 1
+            or self._ldquo > self._rdquo
+            or self._lbrack > self._rbrack
+            or self._lparen > self._rparen
+        )
+
+
 def sentences(paragraph: str) -> list[str]:
     flat = re.sub(r"\s+", " ", paragraph).strip()
-    return [s.strip() for s in _SENTENCE_END.split(flat) if s.strip()]
+    if not flat:
+        return []
+    out: list[str] = []
+    start = 0
+    scanner = _QuoteBracketScanner(flat)
+    for match in _SENTENCE_END.finditer(flat):
+        end = match.start() + len(match.group(1))
+        # Never split inside an open quote/bracket, or detach a trailing citation `[2]`.
+        if scanner.is_inside(match.start()) or flat[match.end() : match.end() + 1] == "[":
+            continue
+        piece = flat[start:end].strip()
+        if piece:
+            out.append(piece)
+        start = match.end()
+    tail = flat[start:].strip()
+    if tail:
+        out.append(tail)
+    return out
 
 
 def words(text: str) -> list[str]:
@@ -563,14 +615,14 @@ def facts(text: str) -> Counter[str]:
     return Counter(re.sub(r"\s+", " ", m.group(0)).strip().rstrip(".,;:") for m in _FACTS.finditer(text))
 
 
-def stock_phrases(text: str) -> list[str]:
+def stock_phrases(text: str, *, already_split: bool = False) -> list[str]:
     hits: list[str] = []
     covered: list[tuple[int, int]] = []
     for label, pattern in _OPENER_LABELS:
         for match in pattern.finditer(text):
             hits.append(label)
             covered.append(match.span())
-    for sentence in sentences(text):
+    for sentence in (text,) if already_split else sentences(text):
         if _AS_OPENER.match(sentence):
             hits.append("as … delve into opener")
         if _NOT_ONLY_INVERTED.match(sentence):
@@ -584,10 +636,23 @@ def stock_phrases(text: str) -> list[str]:
     return hits
 
 
-def _cv(values: list[int]) -> float:
-    if len(values) < 2 or mean(values) == 0:
+def _cv_from_moments(n: int, sum_x: float, sum_x2: float) -> float:
+    if n < 2 or sum_x == 0.0:
         return 0.0
-    return round(pstdev(values) / mean(values), 3)
+    mu = sum_x / n
+    var = max(0.0, sum_x2 / n - mu * mu)
+    return math.sqrt(var) / mu
+
+
+def _cv(values: list[int]) -> float:
+    n = len(values)
+    if n < 2:
+        return 0.0
+    sum_x = sum(values)
+    if sum_x == 0:
+        return 0.0
+    sum_x2 = sum(v * v for v in values)
+    return round(_cv_from_moments(n, float(sum_x), float(sum_x2)), 3)
 
 
 def _mattr(tokens: list[str], window: int = 50) -> float:
@@ -630,7 +695,11 @@ def analyze(text: str) -> StyleReport:
             if block.kind == "paragraph":
                 per_paragraph.append(len(found))
             for sentence in found:
-                sents.append(Sentence(sentence, len(words(sentence)), tuple(stock_phrases(sentence))))
+                sents.append(
+                    Sentence(
+                        sentence, len(words(sentence)), tuple(stock_phrases(sentence, already_split=True))
+                    )
+                )
             tokens += [w.lower() for w in words(block.text)]
         infos.append(BlockInfo(block.kind, block.prefix, block.text, first, len(sents) - first))
     lengths = [s.words for s in sents if s.words]
@@ -679,10 +748,17 @@ def _replace_phrases(sentence: str, persona: Persona) -> str:
     keep = _PERSONA_KEEP[persona]
 
     def swapper(table: dict[str, str]) -> Callable[[re.Match[str]], str]:
+        scanner = _QuoteBracketScanner(sentence)
+        last_src: str | None = None
+
         def swap(match: re.Match[str]) -> str:
+            nonlocal scanner, last_src
+            if last_src is not match.string:
+                scanner = _QuoteBracketScanner(match.string)
+                last_src = match.string
             found = match.group(1)
             # Quoted words and citations are someone else's: never edited.
-            if found.lower() in keep or _inside_quote_or_brackets(match.string, match.start()):
+            if found.lower() in keep or scanner.is_inside(match.start()):
                 return found
             replacement = table[found.lower()]
             if found[:1].isupper() and replacement:
@@ -713,8 +789,9 @@ def _inside_quote_or_brackets(text: str, index: int) -> bool:
 def _split_sentence(sentence: str, min_part: int) -> list[str]:
     """Split once at a clause boundary (", and", ", but", ";") outside quotes and brackets,
     when both halves keep at least `min_part` words."""
+    scanner = _QuoteBracketScanner(sentence)
     for match in _SPLIT_AT.finditer(sentence):
-        if _inside_quote_or_brackets(sentence, match.start()):
+        if scanner.is_inside(match.start()):
             continue
         left, right = sentence[: match.start()].strip(), sentence[match.end() :].strip()
         if len(words(left)) >= min_part and len(words(right)) >= min_part:
@@ -870,6 +947,9 @@ def _rhythm(parts: list[Block], persona: Persona) -> tuple[list[Block], list[Cha
     so the rewrite never flattens the rhythm it reports."""
     long_after, min_part = _SPLIT_RULES[persona]
     lengths = _prose_lengths(parts)
+    n_len = len(lengths)
+    sum_x = float(sum(lengths))
+    sum_x2 = float(sum(v * v for v in lengths))
     out = list(parts)
     changes: list[Change] = []
     offset = 0
@@ -900,21 +980,24 @@ def _rhythm(parts: list[Block], persona: Persona) -> tuple[list[Block], list[Cha
             ):
                 joined = f"{current[:-1]}, and {following[0].lower()}{following[1:]}"
                 options.append(([joined], 2, f"{current} {following}", joined))
-            base = _cv(lengths)
-            best: tuple[float, list[str], int, str, str] | None = None
+            if not options:
+                i += 1
+                continue
+            base = round(_cv_from_moments(n_len, sum_x, sum_x2), 3)
+            best: tuple[float, list[str], list[int], int, str, str, int, float, float] | None = None
             for replacement, count, before, after in options:
-                trial = (
-                    lengths[: offset + i]
-                    + [len(words(r)) for r in replacement]
-                    + lengths[offset + i + count :]
-                )
-                gain = _cv(trial) - base
+                old_slice = lengths[offset + i : offset + i + count]
+                new_lens = [len(words(r)) for r in replacement]
+                t_n = n_len - count + len(new_lens)
+                t_sum = sum_x - sum(old_slice) + sum(new_lens)
+                t_sum2 = sum_x2 - sum(v * v for v in old_slice) + sum(v * v for v in new_lens)
+                gain = round(_cv_from_moments(t_n, t_sum, t_sum2), 3) - base
                 if gain > 0.005 and facts(after) == facts(before) and (best is None or gain > best[0]):
-                    best = (gain, replacement, count, before, after)
+                    best = (gain, replacement, new_lens, count, before, after, t_n, t_sum, t_sum2)
             if best is not None:
-                _, replacement, count, before, after = best
+                _, replacement, new_lens, count, before, after, n_len, sum_x, sum_x2 = best
                 units[i : i + count] = replacement
-                lengths[offset + i : offset + i + count] = [len(words(r)) for r in replacement]
+                lengths[offset + i : offset + i + count] = new_lens
                 changes.append(Change(before, after, ("rhythm",), accepted=True))
                 i += len(replacement)
             else:
@@ -939,6 +1022,7 @@ def rewrite(text: str, persona: Persona = "journalist", max_passes: int = 3) -> 
     """
     current = blocks(text)
     accepted: list[Change] = []
+    accepted_idx: dict[str, int] = {}
     rejected: dict[str, Change] = {}
     passes = 0
     for _ in range(max_passes):
@@ -961,15 +1045,18 @@ def rewrite(text: str, persona: Persona = "journalist", max_passes: int = 3) -> 
                     out.append(sentence)
                     continue
                 pass_changes += 1
-                previous = next((c for c in accepted if c.after == sentence), None)
-                if previous is not None:
-                    accepted[accepted.index(previous)] = Change(
+                prev_pos = accepted_idx.pop(sentence, None)
+                if prev_pos is not None:
+                    previous = accepted[prev_pos]
+                    accepted[prev_pos] = Change(
                         previous.before,
                         proposal,
                         tuple(dict.fromkeys((*previous.rules, *rules))),
                         accepted=True,
                     )
+                    accepted_idx[proposal] = prev_pos
                 else:
+                    accepted_idx[proposal] = len(accepted)
                     accepted.append(Change(sentence, proposal, rules, accepted=True))
                 out.append(proposal)
             updated.append(Block(block.kind, block.prefix, " ".join(out)))
@@ -978,13 +1065,16 @@ def rewrite(text: str, persona: Persona = "journalist", max_passes: int = 3) -> 
             break
     current, rhythm = _rhythm(current, persona)
     for change in rhythm:
-        previous = next((c for c in accepted if c.after == change.before), None)
-        if previous is None:
+        prev_pos = accepted_idx.pop(change.before, None)
+        if prev_pos is None:
+            accepted_idx[change.after] = len(accepted)
             accepted.append(change)
         else:
-            accepted[accepted.index(previous)] = Change(
+            previous = accepted[prev_pos]
+            accepted[prev_pos] = Change(
                 previous.before, change.after, (*previous.rules, "rhythm"), accepted=True
             )
+            accepted_idx[change.after] = prev_pos
     return Rewrite(
         text=render(current),
         passes=passes,

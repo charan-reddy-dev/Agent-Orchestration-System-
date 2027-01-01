@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useNavigate, useOutletContext, useParams } from "react-router";
 
 import {
@@ -28,6 +28,7 @@ import type {
   RunDetail,
   RunEvent,
   RunState,
+  RunUsage,
   Severity,
 } from "../api/types";
 import { PlanEditor } from "../components/PlanEditor";
@@ -57,9 +58,11 @@ export function RunPage() {
   const me = useOutletContext<Me>();
   const run = useRun(runId);
   const [epoch, setEpoch] = useState(0);
-  const stream = useRunEvents(runId, epoch);
+  const isRunTerminal = run.data ? isTerminal(run.data.state) : false;
+  const stream = useRunEvents(runId, epoch, isRunTerminal);
   const [tab, setTab] = useState<Tab | null>(null);
   const usage = useUsage(runId);
+  const handleRetried = useCallback(() => setEpoch((e) => e + 1), []);
   useDocumentTitle(run.data?.topic ?? "Run");
 
   if (run.isPending) return <Spinner label="Loading run…" />;
@@ -82,7 +85,7 @@ export function RunPage() {
           </p>
         </div>
         <div className="row wrap end">
-          <RunActions run={detail} role={role} onRetried={() => setEpoch((e) => e + 1)} />
+          <RunActions run={detail} role={role} onRetried={handleRetried} />
           <StateBadge state={detail.state} />
         </div>
       </div>
@@ -131,7 +134,7 @@ export function RunPage() {
           )}
         </div>
         <div className="stack side">
-          <CostCard runId={detail.id} />
+          <CostCard usage={usage.data} />
           <Timeline events={stream.events} status={stream.status} terminal={isTerminal(detail.state)} />
         </div>
       </div>
@@ -423,7 +426,7 @@ function dependencyLevels(plan: PlanBody) {
   return levels;
 }
 
-function ReportView({ run }: { run: RunDetail }) {
+const ReportView = memo(function ReportView({ run }: { run: RunDetail }) {
   const latest = run.report?.version ?? null;
   const [viewing, setViewing] = useState<number | null>(null);
   const shown = viewing ?? latest;
@@ -438,27 +441,61 @@ function ReportView({ run }: { run: RunDetail }) {
     if (focused) document.getElementById(`claim-${focused}`)?.scrollIntoView?.({ block: "center", behavior: "smooth" });
   }, [focused, shown]);
 
+  const artifact = shown === latest ? run.report : older.data;
+  const report: ReportBody | undefined = artifact?.body;
+
+  const byId = useMemo(
+    () => new Map((evidence.data ?? []).map((e) => [e.evidence_id, e])),
+    [evidence.data],
+  );
+  const round = useMemo(
+    () => reviews.data?.find((r) => r.report_version === shown),
+    [reviews.data, shown],
+  );
+  const flags = useMemo(() => claimFlags(round?.findings ?? []), [round]);
+  const allClaims = useMemo(
+    () => (report ? report.sections.flatMap((section) => section.claims) : []),
+    [report],
+  );
+  const claimById = useMemo(
+    () => new Map(allClaims.map((c) => [c.claim_id, c])),
+    [allClaims],
+  );
+  const claimAnchorsMap = useMemo(
+    () => new Map(allClaims.map((c) => [c.claim_id, markAnchors(c.text)])),
+    [allClaims],
+  );
+  const markdown = useMemo(
+    () => (report ? reportMarkdown(run.topic, report) : ""),
+    [run.topic, report],
+  );
+  const styleLink = useMemo(
+    () => ({ workspaceId: run.workspace_id, runId: run.id, text: markdown }),
+    [run.workspace_id, run.id, markdown],
+  );
+  const clean = useMemo(
+    () => allClaims.filter((c) => !flags.has(c.claim_id)).length,
+    [allClaims, flags],
+  );
+  const showClaim = useCallback(
+    (version: number, claimId: string) => {
+      setViewing(version === latest ? null : version);
+      setFocused(claimId);
+    },
+    [latest],
+  );
+
   if (!run.report || shown === null) {
     return <Card><EmptyState title="No report yet"><p className="muted">Drafting starts after research.</p></EmptyState></Card>;
   }
-  const artifact = shown === latest ? run.report : older.data;
-  if (!artifact) {
+  if (!artifact || !report) {
     return older.isError ? <ErrorBanner error={older.error} title="Could not load this version" /> : <Spinner label="Loading version…" />;
   }
-  const report: ReportBody = artifact.body;
-  const byId = new Map((evidence.data ?? []).map((e) => [e.evidence_id, e]));
+
   const passage = selected ? byId.get(selected) : undefined;
   const decision = run.decisions.find((d) => d.kind === "report" && d.version === shown);
-  const round = reviews.data?.find((r) => r.report_version === shown);
-  const flags = claimFlags(round?.findings ?? []);
-  const allClaims = report.sections.flatMap((section) => section.claims);
-  const claim = allClaims.find((c) => c.claim_id === selectedClaim);
+  const claim = selectedClaim ? claimById.get(selectedClaim) : undefined;
   const check = claim && passage ? anchorsFound(claim.text, passage.text) : null;
-  const clean = allClaims.filter((c) => !flags.has(c.claim_id)).length;
-  const showClaim = (version: number, claimId: string) => {
-    setViewing(version === latest ? null : version);
-    setFocused(claimId);
-  };
 
   return (
     <div className="stack">
@@ -518,7 +555,7 @@ function ReportView({ run }: { run: RunDetail }) {
                       data-flag={flag}
                     >
                       <Badge tone={CLAIM_KIND_TONES[claim.kind]}>{CLAIM_KIND_LABELS[claim.kind]}</Badge>
-                      <span className="claim-text">{markAnchors(claim.text)}</span>
+                      <span className="claim-text">{claimAnchorsMap.get(claim.claim_id)}</span>
                       {flag && <Badge tone={SEVERITY_TONES[flag]}>{`Reviewer: ${flag}`}</Badge>}
                       {claim.evidence_ids.map((id, i) => (
                         <button
@@ -545,7 +582,7 @@ function ReportView({ run }: { run: RunDetail }) {
             runId={run.id}
             version={shown}
             approved={decision?.decision === "approve"}
-            styleLink={{ workspaceId: run.workspace_id, text: reportMarkdown(run.topic, report) }}
+            styleLink={styleLink}
           />
         </Card>
         <aside className="card evidence-panel" aria-label="Cited evidence">
@@ -591,7 +628,7 @@ function ReportView({ run }: { run: RunDetail }) {
       <ReviewPanel rounds={reviews.data ?? []} shown={shown} onShowClaim={showClaim} />
     </div>
   );
-}
+});
 
 const SEVERITY_ORDER: Severity[] = ["blocker", "major", "minor"];
 
@@ -634,7 +671,7 @@ function ExportControls({
   runId: string;
   version: number;
   approved: boolean;
-  styleLink?: { workspaceId: string; text: string };
+  styleLink?: { workspaceId: string; runId: string; text: string };
 }) {
   const exporter = useExportReport(runId);
   const copier = useCopyReport(runId);
@@ -654,11 +691,11 @@ function ExportControls({
             className="btn btn-primary"
             onClick={() =>
               navigate(`/w/${styleLink.workspaceId}/style`, {
-                state: { text: styleLink.text, source: `approved report v${version}` },
+                state: { text: styleLink.text, source: `approved report v${version}`, runId: styleLink.runId },
               })
             }
           >
-            ✨ Open in Style studio
+            Open in Style studio
           </button>
         )}
         <span className="small muted">
@@ -837,7 +874,15 @@ function markPassage(text: string, anchors: Set<string>) {
   return parts;
 }
 
-function Timeline({ events, status, terminal }: { events: RunEvent[]; status: string; terminal: boolean }) {
+const Timeline = memo(function Timeline({
+  events,
+  status,
+  terminal,
+}: {
+  events: RunEvent[];
+  status: string;
+  terminal: boolean;
+}) {
   return (
     <Card
       className="timeline-card"
@@ -846,7 +891,15 @@ function Timeline({ events, status, terminal }: { events: RunEvent[]; status: st
       actions={
         <span className="small muted" data-testid="stream-status">
           <span className={`dot dot-${status === "live" ? "ok" : status === "ended" ? "idle" : "checking"}`} aria-hidden="true" />
-          {status === "live" ? "Live" : status === "ended" ? (terminal ? "Finished" : "Disconnected") : "Connecting…"}
+          {status === "live"
+            ? "Live"
+            : status === "ended"
+              ? terminal
+                ? "Finished"
+                : "Disconnected"
+              : status === "reconnecting"
+                ? "Reconnecting…"
+                : "Connecting…"}
         </span>
       }
     >
@@ -864,14 +917,13 @@ function Timeline({ events, status, terminal }: { events: RunEvent[]; status: st
       )}
     </Card>
   );
-}
+});
 
 const money = (value: string | null | undefined) => `$${Number(value ?? 0).toFixed(4)}`;
 
-function CostCard({ runId }: { runId: string }) {
-  const usage = useUsage(runId);
-  if (!usage.data) return null;
-  const u = usage.data;
+const CostCard = memo(function CostCard({ usage }: { usage: RunUsage | undefined }) {
+  if (!usage) return null;
+  const u = usage;
   const used = Number(u.committed);
   const budget = Number(u.budget);
   const percent = budget > 0 ? Math.min(100, (used / budget) * 100) : 0;
@@ -906,4 +958,4 @@ function CostCard({ runId }: { runId: string }) {
       <p className="small muted">{u.note}</p>
     </Card>
   );
-}
+});

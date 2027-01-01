@@ -19,7 +19,7 @@ from app.auth.oidc import OidcClient
 from app.auth.sessions import resolve_session
 from app.config import Settings, get_settings
 from app.db.models import Membership, User
-from app.db.session import get_db
+from app.db.session import get_db, get_sessionmaker
 from app.errors import Forbidden, NotFound, Unauthenticated
 from app.policy.permissions import Action, is_allowed
 
@@ -48,7 +48,7 @@ def get_oidc_client() -> OidcClient:
     return _default_oidc_client()
 
 
-def get_principal(request: Request, db: DbSession, settings: AppSettings) -> Principal:
+def _authenticate_request(request: Request, db: Session, settings: Settings) -> Principal:
     raw = request.cookies.get(settings.session_cookie)
     session = resolve_session(db, raw) if raw else None
     if session is None:
@@ -66,7 +66,18 @@ def get_principal(request: Request, db: DbSession, settings: AppSettings) -> Pri
     return Principal(user.id, session.id, session.csrf_token, user.email, user.display_name)
 
 
+def get_principal(request: Request, db: DbSession, settings: AppSettings) -> Principal:
+    return _authenticate_request(request, db, settings)
+
+
+def get_stream_principal(request: Request, settings: AppSettings) -> Principal:
+    """Resolve auth in a short-lived session so streaming endpoints never pin a pool connection."""
+    with get_sessionmaker()() as db:
+        return _authenticate_request(request, db, settings)
+
+
 CurrentPrincipal = Annotated[Principal, Depends(get_principal)]
+StreamPrincipal = Annotated[Principal, Depends(get_stream_principal)]
 
 
 def get_platform_admin(principal: CurrentPrincipal, settings: AppSettings) -> Principal:

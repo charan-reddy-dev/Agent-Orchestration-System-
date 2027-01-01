@@ -94,27 +94,39 @@ export function SignInPage() {
 
   return (
     <div className="portal">
+      <aside className="telemetry-rail" aria-hidden="true">
+        <span className="rail-dot" />
+        <span className="rail-line" />
+        <span>SYS · ONLINE</span>
+        <span className="rail-line" />
+        <span>SSE · PUSH</span>
+        <span className="rail-line" />
+        <span className="rail-accent">01 / CONSOLE</span>
+      </aside>
       <main className="portal-grid" id="main">
         <header className="portal-hero">
           <div className="portal-top">
             <p className="eyebrow">
-              <span className="engine-dot" aria-hidden="true" /> AOS v1.0 · Multi-agent research with human approval
+              <span className="engine-dot" aria-hidden="true" /> 01 / VERIFICATION · HUMAN-GATED RESEARCH
             </p>
             <ThemeToggle />
           </div>
-          <h1>Agent Orchestration System</h1>
+          <h1 className="portal-display">
+            <span className="text-gradient">Agent Orchestration</span>
+            <em className="text-cyan-gradient">System</em>
+          </h1>
           <p className="lead">
-            AI agents plan, research, write and review a cited report. People approve the plan and the exact final
-            version before anything leaves the system.
+            Multi-agent research with version-bound SHA-256 approvals, deterministic claim verification, and
+            real-time Postgres-backed event streaming.
           </p>
         </header>
 
-        <section className="signin-card" aria-labelledby="signin-title">
-          <span className="brand-mark large" aria-hidden="true">
-            ◆
-          </span>
+        <section className="signin-card crosshair" aria-labelledby="signin-title">
+          <p className="card-coord" aria-hidden="true">
+            ACCESS / 00
+          </p>
           <h2 id="signin-title">Sign in</h2>
-          <p className="muted">Evidence-backed research reports, planned by agents and approved by people.</p>
+          <p className="muted small">Evidence-backed research reports, planned by agents and approved by people.</p>
           {notice && (
             <div
               className={`banner banner-${notice.tone}`}
@@ -166,6 +178,13 @@ export function SignInPage() {
             <p className="small muted">New here? Access is by invitation: ask a workspace admin to invite you.</p>
           )}
           <ApiStatus degraded={degraded} />
+          <div className="signin-meta">
+            <ul className="signin-pillars" aria-label="System guarantees">
+              <li>Version-bound SHA-256 gates</li>
+              <li>Neon Auth + Google OIDC</li>
+              <li>ML originality guard</li>
+            </ul>
+          </div>
         </section>
 
         <section className="portal-more" aria-labelledby="portal-how">
@@ -174,8 +193,11 @@ export function SignInPage() {
           </h2>
           <AgentFlow label="How a run works" />
           <ul className="capabilities">
-            {CAPABILITIES.map(([title, text]) => (
-              <li key={title} className="card capability">
+            {CAPABILITIES.map(([coord, title, text]) => (
+              <li key={title} className="card capability crosshair">
+                <span className="card-coord" aria-hidden="true">
+                  {coord}
+                </span>
                 <h3>{title}</h3>
                 <p className="small muted">{text}</p>
               </li>
@@ -189,16 +211,19 @@ export function SignInPage() {
 
 const CAPABILITIES = [
   [
+    "A1 / VERIFY",
     "Citation-checked research",
-    "Every claim cites a passage from the run's own evidence; the reviewer flags unsupported figures.",
+    "Every claim cites a passage from the run's own evidence; deterministic checks flag unsupported figures before review.",
   ],
   [
+    "A2 / GOVERN",
     "Two human approval gates",
-    "Approvals bind to an exact plan and report version, and every decision is in the activity log.",
+    "Approvals bind to SHA-256 digests of an exact plan and report version, logged to an append-only audit trail.",
   ],
   [
-    "Style studio with a fact lock",
-    "Measure rhythm and templated phrasing, then rewrite for a reader without changing a number, quote or citation.",
+    "A3 / ORIGINALITY",
+    "Style studio + L2 ML",
+    "Measure burstiness, 5-gram unquoted source overlap, and L2 Logistic Regression uniformity risk with a strict quote fact lock.",
   ],
 ] as const;
 

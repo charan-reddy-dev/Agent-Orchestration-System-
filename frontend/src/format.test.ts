@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { describeEvent } from "./format";
+import { describeEvent, formatDate, formatDateTime, formatTime } from "./format";
 
 const event = (type: string, payload: Record<string, unknown>) => ({ id: 1, type, payload, created_at: "" });
 
@@ -27,5 +27,17 @@ describe("describeEvent", () => {
       "Plan v1 proposed with 3 task(s), by the deterministic fallback (model failed: HTTP 400: API key not valid)"],
   ])("describes %o", (input, expected) => {
     expect(describeEvent(input)).toBe(expected);
+  });
+});
+
+describe("cached date formatters", () => {
+  it("matches Date.toLocale* output identically across repeated calls and guards invalid dates", () => {
+    const iso = "2026-10-15T14:23:45Z";
+    const date = new Date(iso);
+    expect(formatTime(iso)).toBe(date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
+    expect(formatDateTime(iso)).toBe(date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }));
+    expect(formatDate(iso)).toBe(date.toLocaleDateString(undefined, { dateStyle: "medium" }));
+    expect(formatTime("not-a-date")).toBe("Invalid Date");
+    expect(formatDateTime("not-a-date")).toBe("Invalid Date");
   });
 });

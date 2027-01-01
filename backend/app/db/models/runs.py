@@ -47,6 +47,7 @@ class Run(CreatedAtMixin, Base):
     __table_args__ = (
         CheckConstraint(f"state IN ({RUN_STATES})", name="state"),
         Index("ix_runs_workspace_created", "workspace_id", "created_at"),
+        Index("ix_runs_state_updated", "state", "updated_at"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=new_id)
@@ -78,6 +79,8 @@ class RunJob(Base):
         ),
         CheckConstraint("(state = 'WAITING') = (waiting_for IS NOT NULL)", name="wait_consistent"),
         Index("ix_run_jobs_claimable", "state", "available_at"),
+        Index("ix_run_jobs_waiting_deadline", "state", "wait_deadline_at"),
+        Index("ix_run_jobs_leased_expiry", "state", "lease_expires_at"),
     )
 
     run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"), primary_key=True)
@@ -100,7 +103,10 @@ class RunEvent(CreatedAtMixin, Base):
     """Workspace-visible timeline. Structured summaries only: no prompts or source text."""
 
     __tablename__ = "run_events"
-    __table_args__ = (Index("ix_run_events_run_id_id", "run_id", "id"),)
+    __table_args__ = (
+        Index("ix_run_events_run_id_id", "run_id", "id"),
+        Index("ix_run_events_run_type_id", "run_id", "event_type", "id"),
+    )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
     run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"), nullable=False)
@@ -210,6 +216,7 @@ class EvidencePassage(CreatedAtMixin, Base):
             ["run_id", "source_id"], ["sources.run_id", "sources.source_id"], ondelete="CASCADE"
         ),
         Index("ix_evidence_passages_run_task", "run_id", "task_id"),
+        Index("ix_evidence_passages_run_source", "run_id", "source_id"),
         Index("ix_evidence_passages_tsv", "tsv", postgresql_using="gin"),
     )
 

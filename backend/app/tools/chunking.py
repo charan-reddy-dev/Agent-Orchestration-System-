@@ -33,7 +33,9 @@ def sentences(text: str) -> list[str]:
     out: list[str] = []
     start = 0
     for match in _BOUNDARY.finditer(text):
-        if _ABBREVIATION.search(text[: match.start()].rstrip("\"'\u201d\u2019)]")):
+        # Bound tail check so unwrapped multi-100KB lines stay O(N) instead of O(N^2).
+        tail_start = max(0, match.start() - 32)
+        if _ABBREVIATION.search(text[tail_start : match.start()].rstrip("\"'\u201d\u2019)]")):
             continue
         out.append(text[start : match.start() + len(match.group(1))].strip())
         start = match.end()
@@ -73,12 +75,22 @@ def split_passages(text: str, *, limit: int | None = MAX_PASSAGES_PER_SOURCE) ->
     (at most PASSAGE_MAX_CHARS) so each passage is a complete, citable unit."""
     passages: list[str] = []
     current = ""
-    for separator, unit in _units(normalise(text)):
-        if current and len(current) + len(separator) + len(unit) > PASSAGE_TARGET_CHARS:
-            passages.append(current)
-            current = unit
-        else:
-            current = f"{current}{separator}{unit}" if current else unit
+    normalised = normalise(text)
+    for p_index, paragraph in enumerate(normalised.split("\n\n")):
+        lines = [line.strip() for line in paragraph.split("\n") if line.strip()]
+        for l_index, line in enumerate(lines):
+            separator = ("\n" if l_index else "\n\n") if (p_index or l_index) else ""
+            pieces = [line] if len(line) <= PASSAGE_TARGET_CHARS else sentences(line)
+            for s_index, raw_piece in enumerate(pieces):
+                for part_index, unit in enumerate(_split_long(raw_piece)):
+                    sep = separator if (s_index == 0 and part_index == 0) else " "
+                    if current and len(current) + len(sep) + len(unit) > PASSAGE_TARGET_CHARS:
+                        passages.append(current)
+                        if limit is not None and len(passages) >= limit:
+                            return passages
+                        current = unit
+                    else:
+                        current = f"{current}{sep}{unit}" if current else unit
     if current:
         passages.append(current)
     return passages if limit is None else passages[:limit]

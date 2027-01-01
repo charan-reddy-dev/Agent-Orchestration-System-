@@ -433,6 +433,9 @@ def wait_for_database(settings: Settings, stopping: threading.Event, max_delay: 
         delay = min(max_delay, delay * 2)
 
 
+MAINTENANCE_INTERVAL_SECONDS = 60.0
+
+
 def run_loop(
     settings: Settings,
     worker_id: str,
@@ -447,10 +450,14 @@ def run_loop(
     sm = get_sessionmaker()
     run_pass = pass_fn or process_one
     delay = settings.worker_poll_seconds
+    last_maintenance = float("-inf")
     while not stopping.is_set():
         mark_alive(settings)
         try:
-            _maintenance(settings, sm)
+            now = time.monotonic()
+            if now - last_maintenance >= MAINTENANCE_INTERVAL_SECONDS:
+                _maintenance(settings, sm)
+                last_maintenance = now
             outcome = run_pass(settings, worker_id=worker_id, run_id=run_id)
         except OperationalError_ as exc:
             log.error("database unavailable; pausing", extra={"delay_s": delay, "error": type(exc).__name__})
