@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent } from "react";
+import { memo, useCallback, useId, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { useOutletContext } from "react-router";
 
 import {
@@ -10,7 +10,7 @@ import {
   useDocumentTitle,
   useRemoveAccess,
 } from "../api/hooks";
-import type { AccessEntry, AccessRequest, AdminWorkspace, Me, Role } from "../api/types";
+import type { AccessEntry, AccessRequest, Me, Role } from "../api/types";
 import { notify } from "../components/toast";
 import { Badge, Card, ConfirmButton, EmptyState, ErrorBanner, Spinner } from "../components/ui";
 import { ACCESS_SOURCE_LABELS, formatDate, formatDateTime, ROLE_LABELS } from "../format";
@@ -42,12 +42,40 @@ function AdminAccess() {
   );
 }
 
+const ROLE_OPTIONS = (["analyst", "reviewer", "admin"] as const).map((r) => (
+  <option key={r} value={r}>
+    {ROLE_LABELS[r]}
+  </option>
+));
+
 function RequestsCard() {
   const pending = useAccessRequests("pending");
   const workspaces = useAdminWorkspaces();
   const [showDecided, setShowDecided] = useState(false);
+  const [activeRequestId, setActiveRequestId] = useState<string | null>(null);
   const decided = useAccessRequests("decided", showDecided);
   const count = pending.data?.length;
+  const workspaceList = useMemo(() => workspaces.data ?? [], [workspaces.data]);
+  const workspaceById = useMemo(
+    () => new Map(workspaceList.map((w) => [w.id, w.name])),
+    [workspaceList],
+  );
+  // Share a single memoized <option> list and mount it only for the active request row
+  // (defaulting to row 0 so single-row flows and screen-reader/selectOptions work immediately).
+  const workspaceOptions = useMemo(
+    () =>
+      workspaceList.map((w) => (
+        <option key={w.id} value={w.id}>
+          {w.name}
+        </option>
+      )),
+    [workspaceList],
+  );
+  const effectiveActiveId =
+    activeRequestId && pending.data?.some((r) => r.id === activeRequestId)
+      ? activeRequestId
+      : (pending.data?.[0]?.id ?? null);
+  const handleActivate = useCallback((id: string) => setActiveRequestId(id), []);
 
   return (
     <Card title="Access requests" actions={count ? <Badge tone="waiting">{count} pending</Badge> : null}>
@@ -61,7 +89,14 @@ function RequestsCard() {
       {pending.data && pending.data.length > 0 && (
         <ul className="request-list" aria-label="Pending access requests">
           {pending.data.map((request) => (
-            <RequestItem key={request.id} request={request} workspaces={workspaces.data ?? []} />
+            <RequestItem
+              key={request.id}
+              request={request}
+              workspaceById={workspaceById}
+              workspaceOptions={workspaceOptions}
+              isActive={request.id === effectiveActiveId}
+              onActivate={handleActivate}
+            />
           ))}
         </ul>
       )}
@@ -103,12 +138,24 @@ function RequestsCard() {
   );
 }
 
-function RequestItem({ request, workspaces }: { request: AccessRequest; workspaces: AdminWorkspace[] }) {
+const RequestItem = memo(function RequestItem({
+  request,
+  workspaceById,
+  workspaceOptions,
+  isActive,
+  onActivate,
+}: {
+  request: AccessRequest;
+  workspaceById: Map<string, string>;
+  workspaceOptions: ReactNode[];
+  isActive: boolean;
+  onActivate: (id: string) => void;
+}) {
   const decide = useDecideRequest();
   const [workspaceId, setWorkspaceId] = useState("");
   const [role, setRole] = useState<Role>("analyst");
   const ids = useId();
-  const workspaceName = workspaces.find((w) => w.id === workspaceId)?.name;
+  const workspaceName = workspaceId ? workspaceById.get(workspaceId) : undefined;
 
   // mutateAsync, not per-call callbacks: a decided request leaves the pending list while the lists
   // reload, which unmounts this row, and React Query skips callbacks of an unmounted observer.
@@ -129,6 +176,10 @@ function RequestItem({ request, workspaces }: { request: AccessRequest; workspac
     );
   };
 
+  const activate = () => {
+    if (!isActive) onActivate(request.id);
+  };
+
   return (
     <li className="request">
       <div className="request-head">
@@ -141,13 +192,18 @@ function RequestItem({ request, workspaces }: { request: AccessRequest; workspac
       <form className="row wrap align-end" onSubmit={approve} aria-label={`Decide on ${request.email}`}>
         <div className="field">
           <label htmlFor={`${ids}-workspace`}>Add to workspace</label>
-          <select id={`${ids}-workspace`} value={workspaceId} onChange={(e) => setWorkspaceId(e.target.value)}>
+          <select
+            id={`${ids}-workspace`}
+            value={workspaceId}
+            onFocus={activate}
+            onPointerDown={activate}
+            onMouseDown={activate}
+            onChange={(e) => setWorkspaceId(e.target.value)}
+          >
             <option value="">No workspace yet</option>
-            {workspaces.map((w) => (
-              <option key={w.id} value={w.id}>
-                {w.name}
-              </option>
-            ))}
+            {isActive
+              ? workspaceOptions
+              : workspaceId && <option value={workspaceId}>{workspaceName ?? workspaceId}</option>}
           </select>
         </div>
         <div className="field">
@@ -158,11 +214,7 @@ function RequestItem({ request, workspaces }: { request: AccessRequest; workspac
             disabled={!workspaceId}
             onChange={(e) => setRole(e.target.value as Role)}
           >
-            {(["analyst", "reviewer", "admin"] as const).map((r) => (
-              <option key={r} value={r}>
-                {ROLE_LABELS[r]}
-              </option>
-            ))}
+            {ROLE_OPTIONS}
           </select>
         </div>
         <button type="submit" className="btn btn-primary field-button" disabled={decide.isPending}>
@@ -181,7 +233,7 @@ function RequestItem({ request, workspaces }: { request: AccessRequest; workspac
       </form>
     </li>
   );
-}
+});
 
 function AccessListCard() {
   const list = useAccessList();
