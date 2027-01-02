@@ -376,12 +376,45 @@ export type OriginalityContribution = {
   weight: number;
   log_odds_impact: number;
 };
+export type ModelScore = {
+  model_id: string;
+  label: string;
+  probability_pct: number;
+  cv_accuracy: number;
+  cv_f1: number;
+  cv_roc_auc: number;
+  cv_brier: number;
+};
+export type SentenceScore = {
+  index: number;
+  text: string;
+  words: number;
+  ai_score_pct: number;
+  ai_flagged: boolean;
+  plagiarized: boolean;
+  matched_source: string | null;
+  reasons: string[];
+};
+export type SourceMatch = {
+  source_label: string;
+  source_kind: string;
+  exact_overlap_pct: number;
+  tfidf_cosine_pct: number;
+  trigram_jaccard_pct: number;
+  longest_match_words: number;
+  matched_phrases: string[];
+};
 export type StylometricClassification = {
   uniformity_risk_pct: number;
   word_count: number;
   confident: boolean;
   model_name: string;
   contributions: OriginalityContribution[];
+  ensemble_models?: ModelScore[];
+  ai_flagged_pct?: number;
+  prose_sentences?: number;
+  non_prose_lines_skipped?: number;
+  sentence_scores?: SentenceScore[];
 };
 export type OverlapAnalysis = {
   overlap_pct: number;
@@ -393,6 +426,22 @@ export type OverlapAnalysis = {
   sources_compared: number;
   matched_phrases: string[];
   flagged_sentences: number[];
+  tfidf_similarity_pct?: number;
+  max_trigram_jaccard_pct?: number;
+  source_matches?: SourceMatch[];
+};
+export type DocumentAnalysis = {
+  upload_id: string;
+  filename: string;
+  title: string | null;
+  pages: number | null;
+  text_chars: number;
+  words_analyzed: number;
+  prose_sentences: number;
+  non_prose_lines_skipped: number;
+  originality: OriginalityAssessment;
+  analyzed_at: string;
+  disclaimer: string;
 };
 export type OriginalityAssessment = {
   stylometry: StylometricClassification;

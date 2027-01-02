@@ -17,6 +17,7 @@ import type {
   Build,
   BriefInput,
   Decision,
+  DocumentAnalysis,
   Evidence,
   ExportRecord,
   Invitation,
@@ -378,6 +379,14 @@ export function useUploads(workspaceId: string) {
   return useQuery({
     queryKey: ["uploads", workspaceId],
     queryFn: () => api<UploadInfo[]>(`/api/v1/workspaces/${workspaceId}/uploads`),
+  });
+}
+
+export function useDocumentAnalysis(workspaceId: string, uploadId: string | null) {
+  return useQuery({
+    queryKey: ["upload-analysis", workspaceId, uploadId],
+    queryFn: () => api<DocumentAnalysis>(`/api/v1/workspaces/${workspaceId}/uploads/${uploadId}/analysis`),
+    enabled: Boolean(workspaceId && uploadId),
   });
 }
 
