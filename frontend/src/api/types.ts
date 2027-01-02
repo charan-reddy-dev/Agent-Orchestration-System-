@@ -443,12 +443,25 @@ export type DocumentAnalysis = {
   analyzed_at: string;
   disclaimer: string;
 };
+export type OptimizationStep = {
+  round: number;
+  ai_risk_pct: number;
+  human_style_pct: number;
+  overlap_pct: number;
+  cliches: number;
+  accepted: boolean;
+  note: string;
+};
 export type OriginalityAssessment = {
   stylometry: StylometricClassification;
   overlap: OverlapAnalysis;
   overlap_target_pct: number;
   meets_overlap_target: boolean;
   methodology: string;
+  ai_target_pct?: number;
+  meets_ai_target?: boolean;
+  originality_score_pct?: number;
+  human_style_score_pct?: number;
 };
 export type StyleRewrite = {
   source: string;
@@ -467,6 +480,7 @@ export type StyleRewrite = {
   originality_before?: OriginalityAssessment;
   originality_after?: OriginalityAssessment;
   engine: { kind: "model" | "rules"; note: string };
+  optimization_trace?: OptimizationStep[];
 };
 export type StyleScore = { total: number; rhythm: number; vocabulary: number; plain: number; facts: number };
 export type AiProviderId = "gemini" | "groq" | "openai";

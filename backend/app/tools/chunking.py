@@ -46,13 +46,28 @@ def sentences(text: str) -> list[str]:
 
 def _split_long(sentence: str) -> list[str]:
     """Only for a single sentence longer than PASSAGE_MAX_CHARS: cut at word boundaries."""
-    parts = []
-    while len(sentence) > PASSAGE_MAX_CHARS:
-        cut = sentence.rfind(" ", 0, PASSAGE_MAX_CHARS)
-        cut = cut if cut > PASSAGE_MAX_CHARS // 2 else PASSAGE_MAX_CHARS
-        parts.append(sentence[:cut].strip())
-        sentence = sentence[cut:].strip()
-    return [*parts, sentence] if sentence else parts
+    n = len(sentence)
+    if n <= PASSAGE_MAX_CHARS:
+        return [sentence] if sentence else []
+    parts: list[str] = []
+    pos = 0
+    end_limit = n
+    trimmed_tail = False
+    half = PASSAGE_MAX_CHARS // 2
+    while end_limit - pos > PASSAGE_MAX_CHARS:
+        cut = sentence.rfind(" ", pos, pos + PASSAGE_MAX_CHARS)
+        cut = cut if cut > pos + half else pos + PASSAGE_MAX_CHARS
+        parts.append(sentence[pos:cut].strip())
+        pos = cut
+        while pos < end_limit and sentence[pos].isspace():
+            pos += 1
+        if not trimmed_tail:
+            while end_limit > pos and sentence[end_limit - 1].isspace():
+                end_limit -= 1
+            trimmed_tail = True
+    if pos < end_limit:
+        parts.append(sentence[pos:end_limit])
+    return parts
 
 
 def _units(text: str) -> list[tuple[str, str]]:
@@ -96,14 +111,46 @@ def split_passages(text: str, *, limit: int | None = MAX_PASSAGES_PER_SOURCE) ->
     return passages if limit is None else passages[:limit]
 
 
+def _clip_sentences(text: str, limit: int, *, is_prefix: bool) -> tuple[str, bool]:
+    kept = ""
+    start = 0
+    for match in _BOUNDARY.finditer(text):
+        tail_start = max(0, match.start() - 32)
+        if _ABBREVIATION.search(text[tail_start : match.start()].rstrip("\"'\u201d\u2019)]")):
+            continue
+        piece = text[start : match.start() + len(match.group(1))].strip()
+        start = match.end()
+        if not piece:
+            continue
+        if len(kept) + len(piece) + 1 > limit:
+            return kept, True
+        kept = f"{kept} {piece}" if kept else piece
+    tail = text[start:].strip()
+    if not tail:
+        return kept, not is_prefix
+    if is_prefix:
+        # When scanning a prefix slice, only conclude early if even the incomplete tail overflows.
+        if len(kept) + len(tail) + 1 > limit:
+            return kept, True
+        return kept, False
+    if len(kept) + len(tail) + 1 <= limit:
+        return (f"{kept} {tail}" if kept else tail), True
+    return kept, True
+
+
 def clip(text: str, limit: int = PASSAGE_MAX_CHARS) -> str:
     """Whole sentences up to `limit` characters (a passage stored before sentence-aware
     chunking may be longer); never ends mid-word."""
     if len(text) <= limit:
         return text
-    kept = ""
-    for sentence in sentences(text):
-        if len(kept) + len(sentence) + 1 > limit:
-            break
-        kept = f"{kept} {sentence}" if kept else sentence
-    return kept or _split_long(text)[0]
+    window_end = limit + 64
+    if window_end < len(text):
+        kept, decided = _clip_sentences(text[:window_end], limit, is_prefix=True)
+        if not decided:
+            kept, _ = _clip_sentences(text, limit, is_prefix=False)
+    else:
+        kept, _ = _clip_sentences(text, limit, is_prefix=False)
+    if kept:
+        return kept
+    sample = text[: PASSAGE_MAX_CHARS + 1] if len(text) > PASSAGE_MAX_CHARS else text
+    return _split_long(sample)[0]

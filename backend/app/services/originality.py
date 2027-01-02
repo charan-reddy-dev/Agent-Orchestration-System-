@@ -216,12 +216,14 @@ FUNCTION_WORDS: frozenset[str] = frozenset(
 )
 
 OVERLAP_TARGET_PCT = 8.0
+AI_TARGET_PCT = 10.0
 DEFAULT_SHINGLE_SIZE = 5
 AI_SENTENCE_FLAG_PCT = 55.0
 
 _QUOTED_SPAN = re.compile(r'["\u201c][^"\u201d\n]{1,500}["\u201d]|\[[^\]\n]{1,80}\]|https?://\S+')
 _TOK = re.compile(r"[a-z0-9]+")
 _NGRAM_TOK = re.compile(r"[a-z0-9']+")
+_TRANSITION_RE = re.compile(r"\b(?:" + "|".join(TRANSITION_MARKERS) + r")\b")
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _CODE_LINE_RE = re.compile(
     r"^\s*(?:const|let|var|function|async function|def |class |import |from |return |if\s*\(|for\s*\(|"
@@ -317,6 +319,8 @@ class OriginalityAssessment:
     overlap_target_pct: float
     meets_overlap_target: bool
     methodology: str
+    ai_target_pct: float = AI_TARGET_PCT
+    meets_ai_target: bool = False
 
 
 @lru_cache(maxsize=1)
@@ -491,6 +495,8 @@ def _score_sentences(
     if not sents:
         return (), 0.0
     mnb_vocab: dict[str, float] = _artifact()["mnb"]["vocab_llrs"]
+    # Pre-tokenize each sentence once so the 3-sentence sliding window never re-runs regexes.
+    sent_ngram_counts = [Counter(_lexical_ngrams(s.text)) for s in sents]
     lengths = [s.words for s in sents]
 
     scores: list[SentenceScore] = []
@@ -504,8 +510,9 @@ def _score_sentences(
 
         # Local lexical MNB score on centered 3-sentence window for stable short-sentence estimates.
         win_start, win_end = max(0, idx - 1), min(len(sents), idx + 2)
-        window_text = " ".join(s.text for s in sents[win_start:win_end])
-        g_counts = Counter(_lexical_ngrams(window_text))
+        g_counts: Counter[str] = Counter()
+        for w_idx in range(win_start, win_end):
+            g_counts.update(sent_ngram_counts[w_idx])
         mnb_llr = sum(
             (1.0 + math.log(tf)) * float(mnb_vocab[t]) for t, tf in g_counts.items() if t in mnb_vocab
         )
@@ -515,7 +522,7 @@ def _score_sentences(
         if sent.phrases:
             logit += min(2.4, 1.05 * len(sent.phrases))
             reasons.append(f"cliché: {sent.phrases[0]}")
-        trans = [m for m in TRANSITION_MARKERS if re.search(rf"\b{m}\b", lower)]
+        trans = _TRANSITION_RE.findall(lower)
         if trans:
             logit += min(1.2, 0.55 * len(trans))
             reasons.append(f"transition: {trans[0]}")
@@ -794,10 +801,15 @@ def measure_named_source_overlap(
                     src_matched.add(sh)
                     global_matched_shingles.add(sh)
                     shingle_owner.setdefault(sh, label)
-        src_cov = _covered_spans(tokens, src_matched, shingle_size)
-        src_matched_words = sum(src_cov)
-        src_exact_pct = round(100.0 * src_matched_words / len(tokens), 1)
-        src_longest, src_phrases = _longest_run_and_phrases(tokens, src_cov, max_phrases=3)
+        if src_matched:
+            src_cov = _covered_spans(tokens, src_matched, shingle_size)
+            src_matched_words = sum(src_cov)
+            src_exact_pct = round(100.0 * src_matched_words / len(tokens), 1)
+            src_longest, src_phrases = _longest_run_and_phrases(tokens, src_cov, max_phrases=3)
+        else:
+            src_exact_pct = 0.0
+            src_longest = 0
+            src_phrases = ()
 
         cosine_pct = _tfidf_cosine_pct(target_content_counts, rc, idf)
         max_cosine = max(max_cosine, cosine_pct)
@@ -892,6 +904,8 @@ def _build_assessment(
             f"72-doc 5-fold CV ROC-AUC {float(cv_ens['roc_auc']):.3f}, F1 {float(cv_ens['f1']):.3f}) + "
             "unquoted 5-gram extractive overlap & TF-IDF cosine paraphrase similarity"
         ),
+        ai_target_pct=AI_TARGET_PCT,
+        meets_ai_target=stylometry.uniformity_risk_pct < AI_TARGET_PCT,
     )
 
 

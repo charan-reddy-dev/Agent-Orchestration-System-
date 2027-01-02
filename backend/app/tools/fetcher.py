@@ -14,11 +14,13 @@ threat model); this fetcher refuses to run through one silently.
 """
 
 import ipaddress
+import os
 import socket
 import ssl
 import typing
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from functools import lru_cache
 from urllib.parse import urljoin, urlsplit
 
 import certifi
@@ -113,16 +115,47 @@ class _PinnedBackend(httpcore.NetworkBackend):
         self._inner.sleep(seconds)
 
 
+@lru_cache(maxsize=1)
+def get_ssl_context() -> ssl.SSLContext:
+    """Shared verified TLS context using certifi's CA bundle (ignores env overrides).
+
+    Callers must treat the returned context as immutable.
+    """
+    return ssl.create_default_context(cafile=certifi.where())
+
+
+@lru_cache(maxsize=4)
+def _env_ssl_context(cafile: str | None, capath: str | None) -> ssl.SSLContext:
+    if cafile:
+        return ssl.create_default_context(cafile=cafile)
+    if capath:
+        return ssl.create_default_context(capath=capath)
+    return get_ssl_context()
+
+
+def shared_ssl_context(*, trust_env: bool = True) -> ssl.SSLContext:
+    """Cached verified SSLContext matching httpx's default TLS behavior.
+
+    Callers must treat the returned context as immutable.
+    """
+    if trust_env:
+        cafile = os.environ.get("SSL_CERT_FILE") or None
+        capath = None if cafile else (os.environ.get("SSL_CERT_DIR") or None)
+        if cafile or capath:
+            return _env_ssl_context(cafile, capath)
+    return get_ssl_context()
+
+
 class _PinnedTransport(httpx.HTTPTransport):
     """httpx transport whose connection pool uses the pinned network backend.
 
-    httpx 0.28 exposes no public hook for a custom network backend, so the pool built by
-    HTTPTransport is replaced. Pinned dependency: tests/test_fetcher.py must pass on upgrade."""
+    httpx 0.28 exposes no public hook for a custom network backend, so we construct self._pool
+    directly and skip HTTPTransport.__init__ (avoiding a discarded duplicate pool and TLS context).
+    Pinned dependency: tests/test_fetcher.py must pass on upgrade."""
 
     def __init__(self, backend: httpcore.NetworkBackend) -> None:
-        super().__init__(trust_env=False, retries=0)
         self._pool = httpcore.ConnectionPool(
-            ssl_context=ssl.create_default_context(cafile=certifi.where()),
+            ssl_context=get_ssl_context(),
             max_connections=10,
             max_keepalive_connections=0,
             network_backend=backend,

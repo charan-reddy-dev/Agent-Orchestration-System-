@@ -90,12 +90,14 @@ export function useSignOut() {
   return useMutation({
     mutationFn: async () => {
       const neonCfg = client.getQueryData<{ base_url?: string | null }>(["neon-auth-config"]);
-      const baseUrl = neonCfg?.base_url ?? import.meta.env.VITE_NEON_AUTH_URL?.trim() ?? null;
-      const { signOutNeonAuth } = await import("../lib/neonAuth");
-      await Promise.all([
-        api<void>("/api/v1/auth/logout", { method: "POST" }),
-        signOutNeonAuth(baseUrl),
-      ]);
+      const baseUrl = (neonCfg?.base_url ?? import.meta.env.VITE_NEON_AUTH_URL ?? "").trim() || null;
+      const logout = api<void>("/api/v1/auth/logout", { method: "POST" });
+      if (baseUrl) {
+        const { signOutNeonAuth } = await import("../lib/neonAuth");
+        await Promise.all([logout, signOutNeonAuth(baseUrl)]);
+      } else {
+        await logout;
+      }
     },
     onMutate: () => beginSignOut(),
     onSettled: () => {
@@ -348,7 +350,11 @@ export function useRuns(workspaceId: string) {
   return useQuery({
     queryKey: keys.runs(workspaceId),
     queryFn: () => api<RunSummary[]>(`/api/v1/runs?workspace_id=${encodeURIComponent(workspaceId)}`),
-    refetchInterval: 10_000,
+    refetchInterval: (query) => {
+      const runs = query.state.data;
+      if (runs && runs.length > 0 && runs.every((r) => isTerminal(r.state))) return false;
+      return 10_000;
+    },
   });
 }
 
@@ -668,15 +674,41 @@ export function parseRunEvent(data: string): RunEvent | null {
   return null;
 }
 
-const EVIDENCE_EVENTS = new Set(["source_collected", "source_failed", "task_completed"]);
+type InvalidationTarget = "run" | "usage" | "reviews" | "inspector" | "evidence" | "sources" | "exports";
+
+const EVENT_INVALIDATIONS: Record<string, readonly InvalidationTarget[]> = {
+  run_created: ["run"],
+  // Keeps run/usage/reviews/inspector in sync on state transitions (and satisfies hooks.sse.test.tsx).
+  state_changed: ["run", "usage", "reviews", "inspector"],
+  plan_proposed: ["run"],
+  plan_edited: ["run"],
+  decision_recorded: ["run"],
+  source_collected: ["evidence", "sources"],
+  source_failed: ["sources"],
+  search_results_filtered: [],
+  task_completed: ["evidence", "sources", "usage"],
+  budget_exhausted: ["usage", "inspector"],
+  report_drafted: ["run", "usage", "inspector"],
+  review_completed: ["run", "reviews", "inspector"],
+  report_exported: ["exports"],
+  run_retried: ["run"],
+  retry_scheduled: ["usage", "inspector"],
+  step_failed: ["usage", "inspector"],
+  tool_calls_abandoned: ["usage", "inspector"],
+};
+const DEFAULT_INVALIDATIONS: readonly InvalidationTarget[] = ["run"];
+const END_INVALIDATIONS: readonly InvalidationTarget[] = ["run", "usage", "reviews", "inspector"];
 const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 15_000] as const;
 const EVENT_BATCH_MS = 16;
 
 /** Live run timeline over server-sent events. Tracks Last-Event-ID / `?after=` cursor and
  *  explicitly reconnects with exponential backoff (and immediately on browser `online` or
  *  `aos:service-recovered`) if the stream closes unexpectedly. Batches rapid event frames into
- *  a single React state commit and skips redundant invalidation storms when replaying an
- *  already-terminal run. Bump `epoch` (e.g. after a retry) to subscribe again. */
+ *  a single React state commit, invalidates only the query keys each event type affects, never
+ *  reconnects once a run is terminal, and skips redundant invalidation storms when replaying
+ *  an already-terminal run. Note: initial SSE replay still opens on terminal runs because
+ *  RunPage has no separate REST endpoint for historical timeline events (and hooks.sse.test.tsx
+ *  verifies terminal replay batching). Bump `epoch` (e.g. after a retry) to subscribe again. */
 export function useRunEvents(
   runId: string,
   epoch = 0,
@@ -707,7 +739,7 @@ export function useRunEvents(
     let attempt = 0;
     let sawTerminalEventInReplay = false;
     let eventQueue: RunEvent[] = [];
-    const pending = new Set<"run" | "evidence">();
+    const pending = new Set<InvalidationTarget>();
 
     const isKnownTerminal = () => {
       if (terminalRef.current) return true;
@@ -722,15 +754,17 @@ export function useRunEvents(
       return queryState?.data === undefined && queryState?.fetchStatus === "fetching";
     };
 
-    const invalidateNow = (what: "run" | "evidence") => {
-      if (what === "run") {
-        void client.invalidateQueries({ queryKey: keys.run(runId) });
-        void client.invalidateQueries({ queryKey: ["usage", runId] });
-        void client.invalidateQueries({ queryKey: ["reviews", runId] });
-        void client.invalidateQueries({ queryKey: ["inspector", runId] });
-      } else {
-        void client.invalidateQueries({ queryKey: keys.evidence(runId) });
-        void client.invalidateQueries({ queryKey: ["sources", runId] });
+    const invalidateTarget = (target: InvalidationTarget) => {
+      switch (target) {
+        case "run":
+          void client.invalidateQueries({ queryKey: keys.run(runId) });
+          break;
+        case "evidence":
+          void client.invalidateQueries({ queryKey: keys.evidence(runId) });
+          break;
+        default:
+          void client.invalidateQueries({ queryKey: [target, runId] });
+          break;
       }
     };
 
@@ -741,13 +775,13 @@ export function useRunEvents(
         pending.clear();
         return;
       }
-      for (const what of pending) invalidateNow(what);
+      for (const target of pending) invalidateTarget(target);
       pending.clear();
     };
 
-    const refresh = (what: "run" | "evidence") => {
-      if (isKnownTerminal()) return;
-      pending.add(what);
+    const refresh = (targets: readonly InvalidationTarget[]) => {
+      if (targets.length === 0 || isKnownTerminal()) return;
+      for (const target of targets) pending.add(target);
       refreshTimer ??= setTimeout(flushRefresh, 250);
     };
 
@@ -760,7 +794,7 @@ export function useRunEvents(
     };
 
     const scheduleReconnect = () => {
-      if (disposed || cleanEndRef.current || reconnectTimer !== undefined) return;
+      if (disposed || cleanEndRef.current || isKnownTerminal() || reconnectTimer !== undefined) return;
       const delay = RECONNECT_DELAYS_MS[Math.min(attempt, RECONNECT_DELAYS_MS.length - 1)]!;
       attempt += 1;
       setStatus("reconnecting");
@@ -793,6 +827,12 @@ export function useRunEvents(
       es.onerror = () => {
         if (disposed || source !== es || cleanEndRef.current) return;
         isOpen = false;
+        if (isKnownTerminal()) {
+          cleanEndRef.current = true;
+          es.close();
+          setStatus("ended");
+          return;
+        }
         setStatus("reconnecting");
         if (es.readyState === EventSource.CLOSED) {
           es.close();
@@ -812,7 +852,7 @@ export function useRunEvents(
         }
         eventQueue.push(event);
         batchTimer ??= setTimeout(flushEvents, EVENT_BATCH_MS);
-        refresh(EVIDENCE_EVENTS.has(event.type) ? "evidence" : "run");
+        refresh(EVENT_INVALIDATIONS[event.type] ?? DEFAULT_INVALIDATIONS);
       });
 
       es.addEventListener("end", () => {
@@ -834,12 +874,12 @@ export function useRunEvents(
           pending.clear();
           return;
         }
-        refresh("run");
+        refresh(END_INVALIDATIONS);
       });
     };
 
     const reconnectNow = () => {
-      if (disposed || cleanEndRef.current) return;
+      if (disposed || cleanEndRef.current || isKnownTerminal()) return;
       if (source && isOpen && source.readyState !== EventSource.CLOSED) return;
       attempt = 0;
       setStatus("reconnecting");
