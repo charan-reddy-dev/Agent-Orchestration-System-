@@ -1,17 +1,19 @@
 """Uploads API: ingest permitted documents into a workspace and search them (FR-05)."""
 
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Query, Response, UploadFile
 from pydantic import BaseModel
 from sqlalchemy import func, select
 
+from app.api.style import OriginalityOut, _named_references, _originality_out
 from app.auth.deps import AppSettings, DbSession, WorkspaceAccess, workspace_access
 from app.db.models import Upload, UploadChunk, User
-from app.errors import Forbidden, NotFound
+from app.errors import Forbidden, NotFound, Unprocessable
 from app.policy.permissions import Action, is_allowed
+from app.services import originality, style
 from app.services.audit import audit
 from app.services.ratelimit import user_limit
 from app.services.retention import delete_upload as remove_upload
@@ -172,6 +174,69 @@ def _get(db: DbSession, workspace_id: uuid.UUID, upload_id: uuid.UUID) -> Upload
     if upload is None or upload.workspace_id != workspace_id:
         raise NotFound("Upload not found")
     return upload
+
+
+class DocumentAnalysisOut(BaseModel):
+    upload_id: uuid.UUID
+    filename: str
+    title: str | None
+    pages: int | None
+    text_chars: int
+    words_analyzed: int
+    prose_sentences: int
+    non_prose_lines_skipped: int
+    originality: OriginalityOut
+    analyzed_at: datetime
+    disclaimer: str
+
+
+@router.get("/{upload_id}/analysis", response_model=DocumentAnalysisOut)
+def analyze_upload(
+    upload_id: uuid.UUID,
+    access: Annotated[WorkspaceAccess, Depends(workspace_access(Action.WORKSPACE_READ))],
+    db: DbSession,
+    run_id: uuid.UUID | None = None,
+) -> DocumentAnalysisOut:
+    """Automatic ML AI-signal and multi-layer plagiarism analysis for an uploaded document."""
+    upload = _get(db, access.workspace_id, upload_id)
+    parts: list[str] = []
+    total_chars = 0
+    for passage in db.scalars(
+        select(UploadChunk.text)
+        .where(UploadChunk.upload_id == upload.id)
+        .order_by(UploadChunk.chunk_index)
+        .limit(80)
+    ):
+        parts.append(passage)
+        total_chars += len(passage) + 2
+        if total_chars >= style.MAX_CHARS:
+            break
+    text = "\n\n".join(parts)[: style.MAX_CHARS]
+    if not text.strip():
+        raise Unprocessable("This document has no extracted text")
+    named_refs = _named_references(
+        db,
+        access.workspace_id,
+        run_id=run_id,
+        exclude_upload_id=upload.id,
+    )
+    assessment = originality.analyze_document(text, named_refs)
+    return DocumentAnalysisOut(
+        upload_id=upload.id,
+        filename=upload.filename,
+        title=upload.title,
+        pages=upload.pages,
+        text_chars=upload.text_chars,
+        words_analyzed=assessment.stylometry.word_count,
+        prose_sentences=assessment.stylometry.prose_sentences,
+        non_prose_lines_skipped=assessment.stylometry.non_prose_lines_skipped,
+        originality=_originality_out(assessment),
+        analyzed_at=datetime.now(UTC),
+        disclaimer=(
+            "Stylometric ML outputs estimate statistical similarity to AI-drafted templates and "
+            "external text overlap; they are auditable decision-support signals, not proof of authorship."
+        ),
+    )
 
 
 @router.get("/{upload_id}", response_model=UploadOut)

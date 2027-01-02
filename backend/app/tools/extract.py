@@ -149,6 +149,18 @@ def extract_plain(text: str, title: str | None = None) -> ExtractedDocument:
     return ExtractedDocument(title, [Segment(None, normalized)])
 
 
+def clean_pdf_prose(text: str) -> str:
+    """Repair common PDF layout hyphenation artifacts without altering real compound words."""
+    # Line-wrap hyphen: "esti-\nmation" -> "estimation"
+    text = re.sub(r"([A-Za-z])-\r?\n[ \t]*([a-z])", r"\1\2", text)
+    # Spaced split hyphen: "analy - sis" -> "analysis", "poseDetec - tion" -> "poseDetection"
+    text = re.sub(r"([A-Za-z])[ \t]+-[ \t]+([a-z])", r"\1\2", text)
+    # Trailing space after hyphen: "fol- lowing" -> "following"
+    text = re.sub(r"([A-Za-z])-[ \t]+([a-z])", r"\1\2", text)
+    # Leading space before hyphen: "real -time" -> "real-time"
+    return re.sub(r"([A-Za-z])[ \t]+-([a-z])", r"\1-\2", text)
+
+
 def extract_pdf(body: bytes, *, max_pages: int = MAX_PDF_PAGES) -> ExtractedDocument:
     """Parse in a separate process with a timeout so a hostile PDF cannot hang or crash the
     worker. Encrypted PDFs and PDFs without a text layer (scanned) are rejected explicitly."""
@@ -172,7 +184,9 @@ def extract_pdf(body: bytes, *, max_pages: int = MAX_PDF_PAGES) -> ExtractedDocu
     if result.get("error"):
         raise ExtractionError(str(result["error"]))
     pages: list[str] = result["pages"]
-    segments = [Segment(f"page {i}", norm) for i, t in enumerate(pages, 1) if (norm := _normalize(t))]
+    segments = [
+        Segment(f"page {i}", norm) for i, t in enumerate(pages, 1) if (norm := _normalize(clean_pdf_prose(t)))
+    ]
     if sum(len(s.text) for s in segments) < MIN_CHARS_PER_PAGE * max(1, len(pages)):
         raise ExtractionError("no_text_layer")
     return ExtractedDocument(result.get("title") or None, segments, len(pages))

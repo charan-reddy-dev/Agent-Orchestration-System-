@@ -3,6 +3,7 @@ import { Link, useOutletContext, useParams } from "react-router";
 
 import {
   useDeleteUpload,
+  useDocumentAnalysis,
   useDocumentTitle,
   useReindexUploads,
   useUploadFile,
@@ -10,6 +11,7 @@ import {
   useUploadSearch,
 } from "../api/hooks";
 import type { Me } from "../api/types";
+import { DocumentAnalysisPanel } from "../components/DocumentAnalysisPanel";
 import { Card, EmptyState, ErrorBanner, Spinner } from "../components/ui";
 import { formatDateTime } from "../format";
 
@@ -28,7 +30,9 @@ export function UploadsPage() {
   const fileInput = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [submitted, setSubmitted] = useState("");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const search = useUploadSearch(workspaceId, submitted);
+  const analysis = useDocumentAnalysis(workspaceId, selectedId);
   const canUpload = role === "analyst" || role === "admin";
 
   function onUpload(event: FormEvent) {
@@ -36,8 +40,9 @@ export function UploadsPage() {
     const file = fileInput.current?.files?.[0];
     if (!file) return;
     uploadFile.mutate(file, {
-      onSuccess: () => {
+      onSuccess: (created) => {
         if (fileInput.current) fileInput.current.value = "";
+        setSelectedId(created.id);
       },
     });
   }
@@ -66,7 +71,8 @@ export function UploadsPage() {
           {uploadFile.isError && <ErrorBanner error={uploadFile.error} title="Upload rejected" />}
           {uploadFile.isSuccess && (
             <p className="small muted" role="status">
-              Indexed {uploadFile.data.filename}: {uploadFile.data.chunks} searchable passage(s).
+              Indexed {uploadFile.data.filename}: {uploadFile.data.chunks} searchable passage(s). Running AI &amp;
+              plagiarism analysis below.
             </p>
           )}
         </Card>
@@ -98,6 +104,22 @@ export function UploadsPage() {
         )}
       </Card>
       </div>
+
+      {selectedId && analysis.isPending && (
+        <Card title="AI & plagiarism report">
+          <Spinner label="Running ML AI-signal & plagiarism analysis…" />
+        </Card>
+      )}
+      {selectedId && analysis.isError && (
+        <ErrorBanner error={analysis.error} title="Could not analyze document" />
+      )}
+      {selectedId && analysis.data && (
+        <DocumentAnalysisPanel
+          analysis={analysis.data}
+          workspaceId={workspaceId}
+          onClose={() => setSelectedId(null)}
+        />
+      )}
 
       <Card
         title="Workspace documents"
@@ -151,13 +173,24 @@ export function UploadsPage() {
                     <div className="small muted nowrap">{formatDateTime(u.created_at)}</div>
                   </td>
                   <td className="cell-actions">
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => setSelectedId(u.id)}
+                      aria-label={`Analyze ${u.filename} for AI and plagiarism`}
+                    >
+                      Analyze
+                    </button>
                     <Link className="btn btn-ghost" to={`/w/${workspaceId}/style?upload=${u.id}`}
                           aria-label={`Open ${u.filename} in the style studio`}>
                       Style
                     </Link>
                     {(role === "admin" || u.uploaded_by_id === me.user_id) && (
                       <button type="button" className="btn btn-ghost" disabled={deleteUpload.isPending}
-                              onClick={() => deleteUpload.mutate(u.id)} aria-label={`Delete ${u.filename}`}>
+                              onClick={() => {
+                                if (selectedId === u.id) setSelectedId(null);
+                                deleteUpload.mutate(u.id);
+                              }} aria-label={`Delete ${u.filename}`}>
                         Delete
                       </button>
                     )}

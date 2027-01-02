@@ -433,9 +433,19 @@ function OriginalityPanel({
           </p>
           <p className="small muted" style={{ margin: 0 }}>
             {ovAfter.sources_compared} workspace/run source(s) checked · longest unquoted match:{" "}
-            {ovAfter.longest_match_words} words · self-repetition: {ovAfter.self_repetition_pct.toFixed(1)}% (quoted
-            spans and [citations] excluded).
+            {ovAfter.longest_match_words} words · TF-IDF cosine:{" "}
+            {(ovAfter.tfidf_similarity_pct ?? 0).toFixed(1)}% · self-repetition:{" "}
+            {ovAfter.self_repetition_pct.toFixed(1)}% (quoted spans and [citations] excluded).
           </p>
+          {ovAfter.source_matches && ovAfter.source_matches.length > 0 && (
+            <ul className="chips" aria-label="Matched sources">
+              {ovAfter.source_matches.slice(0, 4).map((m) => (
+                <li key={`${m.source_kind}-${m.source_label}`} className="chip chip-warn">
+                  {m.source_label}: {m.exact_overlap_pct.toFixed(1)}% exact · {m.tfidf_cosine_pct.toFixed(1)}% cosine
+                </li>
+              ))}
+            </ul>
+          )}
           {ovAfter.matched_phrases.length > 0 && (
             <div>
               <p className="small" style={{ margin: "0 0 0.25rem" }}>
@@ -472,7 +482,29 @@ function OriginalityPanel({
           </p>
           <p className="small muted" style={{ margin: 0 }}>
             {stAfter.model_name}
+            {typeof stAfter.ai_flagged_pct === "number"
+              ? ` · ${stAfter.ai_flagged_pct.toFixed(1)}% of prose words flagged`
+              : ""}
+            {stAfter.non_prose_lines_skipped
+              ? ` · ${stAfter.non_prose_lines_skipped} non-prose line(s) excluded`
+              : ""}
           </p>
+          {stAfter.ensemble_models && stAfter.ensemble_models.length > 0 && (
+            <ul className="chips" aria-label="Ensemble model probabilities">
+              {stAfter.ensemble_models.map((m) => (
+                <li key={m.model_id} className="chip">
+                  {m.model_id === "ensemble"
+                    ? "Ensemble"
+                    : m.model_id === "logistic_regression"
+                      ? "LR"
+                      : m.model_id === "gaussian_nb"
+                        ? "GNB"
+                        : "MNB"}{" "}
+                  {m.probability_pct.toFixed(1)}% (AUC {m.cv_roc_auc.toFixed(3)})
+                </li>
+              ))}
+            </ul>
+          )}
           <ul className="orig-contribs" aria-label="Logistic Regression feature contributions">
             {stAfter.contributions.map((c) => {
               const magnitude = Math.min(100, Math.round((Math.abs(c.log_odds_impact) / 4.0) * 100));
