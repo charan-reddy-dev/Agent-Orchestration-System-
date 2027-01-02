@@ -162,6 +162,12 @@ def _rewrite_chunk(
         except Exception as exc:  # provider down or key rejected: keep best valid or fall back
             if best is not None:
                 return ModelRewrite(best[1], best[3], tuple(trace))
+            if problem:
+                return ModelRewrite(
+                    None,
+                    f"the model's rewrite was rejected ({problem}): rewritten with the built-in rules",
+                    tuple(trace),
+                )
             return ModelRewrite(
                 None,
                 f"model unavailable ({str(exc)[:120]}): rewritten with the built-in rules",
