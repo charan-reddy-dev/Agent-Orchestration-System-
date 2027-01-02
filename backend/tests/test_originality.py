@@ -172,7 +172,7 @@ def test_model_rewrite_handles_chunked_documents_over_12k_chars() -> None:
     rewritten = model_rewrite(llm, long_doc, "technical")
     assert rewritten.text is not None
     assert llm.calls >= 2
-    assert "chunks)" in rewritten.note
+    assert "2/2 chunks" in rewritten.note
 
 
 def test_model_rewrite_runs_paraphrase_pass_and_keeps_valid_fallback() -> None:
@@ -189,14 +189,39 @@ def test_model_rewrite_runs_paraphrase_pass_and_keeps_valid_fallback() -> None:
         "skip statement caching across 12 worker nodes."
     )
     llm = _FakeStyleLlm([draft, better])
-    rewritten = model_rewrite(llm, draft, "technical", [source])
+    rewritten = model_rewrite(llm, draft, "technical", [source], max_passes=2)
     assert len(llm.calls) == 2
     assert rewritten.text == better
     assert measure_source_overlap(better, [source]).overlap_pct < OVERLAP_TARGET_PCT
 
     llm_fallback = _FakeStyleLlm([draft, "Shared PgBouncer frontends disallow prepared plans completely."])
-    kept = model_rewrite(llm_fallback, draft, "technical", [source])
+    kept = model_rewrite(llm_fallback, draft, "technical", [source], max_passes=2)
     assert kept.text == draft
+
+
+def test_ml_guided_optimizer_drives_down_ai_signal_and_exposes_helium_model() -> None:
+    from app.providers.gemini import BY_ID, FALLBACK_CHAIN
+
+    assert "gemini-4-helium" in BY_ID
+    assert "gemini-4-helium" in FALLBACK_CHAIN
+
+    boilerplate = (
+        "In today's rapidly evolving landscape, organizations leverage artificial intelligence to "
+        "unlock the potential of operational data. Moreover, it is important to note that scalable "
+        "pipelines play a crucial role across 12 clusters. Furthermore, teams delve into key "
+        "metrics to bolster efficiency. In conclusion, robust solutions stand as a testament to innovation."
+    )
+    natural_best = (
+        "All 12 clusters handle our live traffic cleanly. Why did yesterday's pipeline stall? "
+        "Two jobs fought over a migration lock at noon, so we cut worker retries and logged latency "
+        "straight from Postgres. Median reads dropped fast—nobody missed the buzzword dashboards."
+    )
+    llm = _FakeStyleLlm([boilerplate, natural_best])
+    result = model_rewrite(llm, boilerplate, "journalist")
+    assert result.text == natural_best
+    assert len(result.trace) >= 3
+    assert result.trace[-1].ai_risk_pct < result.trace[0].ai_risk_pct
+    assert result.trace[-1].human_style_pct > result.trace[0].human_style_pct
 
 
 def test_inspector_version_fidelity_populates_originality_fields() -> None:

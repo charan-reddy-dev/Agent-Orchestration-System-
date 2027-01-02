@@ -3,11 +3,19 @@ import { useLocation, useParams, useSearchParams } from "react-router";
 
 import { saveBlob } from "../api/client";
 import { useAiEngine, useDocumentTitle, useStyleRewrite, useUploads } from "../api/hooks";
-import type { OriginalityAssessment, StyleBlock, StylePersona, StyleReport, StyleRewrite } from "../api/types";
+import type {
+  OptimizationStep,
+  OriginalityAssessment,
+  StyleBlock,
+  StylePersona,
+  StyleReport,
+  StyleRewrite,
+} from "../api/types";
 import { Ring } from "../components/Ring";
 import { notify } from "../components/toast";
 import { Badge, Card } from "../components/ui";
-import { DOCX_TYPE, INLINE_MARKDOWN, docxBytes, toPlainText } from "../lib/exports";
+import { auditFromRewrite, downloadAudit } from "../lib/auditReport";
+import { DOCX_TYPE, docxBytes, scanInlineMarkdown, toPlainText } from "../lib/exports";
 import { STYLE_SAMPLE } from "./styleSample";
 
 const PERSONAS: { value: StylePersona; label: string; hint: string }[] = [
@@ -58,20 +66,17 @@ const METRICS: Metric[] = [
 /** **bold**, `code` and http(s) links; everything else is text (never HTML). */
 function Inline({ text }: { text: string }) {
   const out: ReactNode[] = [];
-  let last = 0;
-  for (const m of text.matchAll(INLINE_MARKDOWN)) {
-    if (m.index > last) out.push(text.slice(last, m.index));
-    if (m[1] !== undefined) out.push(<strong key={m.index}>{m[1]}</strong>);
-    else if (m[2] !== undefined) out.push(<code key={m.index}>{m[2]}</code>);
-    else
+  scanInlineMarkdown(text, {
+    onText: (value) => out.push(value),
+    onBold: (value, start) => out.push(<strong key={start}>{value}</strong>),
+    onCode: (value, start) => out.push(<code key={start}>{value}</code>),
+    onLink: (label, url, start) =>
       out.push(
-        <a key={m.index} href={m[4]} target="_blank" rel="noreferrer noopener">
-          {m[3]}
+        <a key={start} href={url} target="_blank" rel="noreferrer noopener">
+          {label}
         </a>,
-      );
-    last = m.index + m[0].length;
-  }
-  if (last < text.length) out.push(text.slice(last));
+      ),
+  });
   return <>{out}</>;
 }
 
@@ -299,7 +304,15 @@ const Results = memo(function Results({ result }: { result: StyleRewrite }) {
       </p>
 
       {result.originality_after && (
-        <OriginalityPanel before={result.originality_before ?? result.originality_after} after={result.originality_after} />
+        <OriginalityPanel
+          before={result.originality_before ?? result.originality_after}
+          after={result.originality_after}
+          trace={result.optimization_trace}
+          onDownloadAudit={(fmt) => {
+            const input = auditFromRewrite(result);
+            if (input) downloadAudit(input, fmt);
+          }}
+        />
       )}
 
       <Card title="Sentence rhythm" className="rhythm-card">
@@ -398,14 +411,24 @@ const Results = memo(function Results({ result }: { result: StyleRewrite }) {
 function OriginalityPanel({
   before,
   after,
+  trace,
+  onDownloadAudit,
 }: {
   before: OriginalityAssessment;
   after: OriginalityAssessment;
+  trace?: OptimizationStep[];
+  onDownloadAudit?: (format: "html" | "md") => void;
 }) {
   const ovBefore = before.overlap;
   const ovAfter = after.overlap;
   const stBefore = before.stylometry;
   const stAfter = after.stylometry;
+  const origBeforeScore = before.originality_score_pct ?? Math.max(0, Number((100 - ovBefore.overlap_pct).toFixed(1)));
+  const origAfterScore = after.originality_score_pct ?? Math.max(0, Number((100 - ovAfter.overlap_pct).toFixed(1)));
+  const humanBefore = before.human_style_score_pct ?? Math.max(0, Number((100 - stBefore.uniformity_risk_pct).toFixed(1)));
+  const humanAfter = after.human_style_score_pct ?? Math.max(0, Number((100 - stAfter.uniformity_risk_pct).toFixed(1)));
+  const aiTarget = after.ai_target_pct ?? 10.0;
+  const meetsAiTarget = after.meets_ai_target ?? stAfter.uniformity_risk_pct < aiTarget;
   const riskTone = !stAfter.confident
     ? "badge-neutral"
     : stAfter.uniformity_risk_pct <= 25
@@ -415,7 +438,22 @@ function OriginalityPanel({
         : "badge-info";
 
   return (
-    <Card title="Originality & stylometric ML analysis" className="orig-card">
+    <Card
+      title="Originality & stylometric ML analysis"
+      className="orig-card"
+      actions={
+        onDownloadAudit ? (
+          <div className="row wrap">
+            <button type="button" className="btn btn-secondary" onClick={() => onDownloadAudit("html")}>
+              Download Audit (.html)
+            </button>
+            <button type="button" className="btn btn-ghost" onClick={() => onDownloadAudit("md")}>
+              Audit (.md)
+            </button>
+          </div>
+        ) : undefined
+      }
+    >
       <div className="orig-grid" data-testid="originality-panel">
         <div className="orig-box">
           <div className="orig-box-head">
@@ -432,6 +470,7 @@ function OriginalityPanel({
             {ovAfter.overlap_pct.toFixed(1)}%
           </p>
           <p className="small muted" style={{ margin: 0 }}>
+            Originality score: <strong>{origBeforeScore.toFixed(1)} → {origAfterScore.toFixed(1)} / 100</strong> ·{" "}
             {ovAfter.sources_compared} workspace/run source(s) checked · longest unquoted match:{" "}
             {ovAfter.longest_match_words} words · TF-IDF cosine:{" "}
             {(ovAfter.tfidf_similarity_pct ?? 0).toFixed(1)}% · self-repetition:{" "}
@@ -481,6 +520,8 @@ function OriginalityPanel({
             {stAfter.uniformity_risk_pct.toFixed(1)}%
           </p>
           <p className="small muted" style={{ margin: 0 }}>
+            Human-like style: <strong>{humanBefore.toFixed(1)} → {humanAfter.toFixed(1)} / 100</strong>{" "}
+            ({meetsAiTarget ? `< ${aiTarget}% AI target met` : `target < ${aiTarget}% AI signal`}) ·{" "}
             {stAfter.model_name}
             {typeof stAfter.ai_flagged_pct === "number"
               ? ` · ${stAfter.ai_flagged_pct.toFixed(1)}% of prose words flagged`
@@ -530,6 +571,37 @@ function OriginalityPanel({
           </ul>
         </div>
       </div>
+      {trace && trace.length > 0 && (
+        <div className="orig-box" style={{ marginTop: "0.75rem" }}>
+          <h3 style={{ margin: 0 }}>ML-guided optimization trace (Gemini + 3-model ensemble)</h3>
+          <div className="table-wrap">
+            <table className="table compact" aria-label="ML-guided optimization trace">
+              <thead>
+                <tr>
+                  <th scope="col">Pass</th>
+                  <th scope="col">AI-like %</th>
+                  <th scope="col">Human-like /100</th>
+                  <th scope="col" className="hide-narrow">5-gram overlap</th>
+                  <th scope="col" className="hide-narrow">Clichés</th>
+                  <th scope="col" className="hide-narrow">Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {trace.map((step) => (
+                  <tr key={`${step.round}-${step.note}`}>
+                    <td>{step.round === 0 ? "Baseline" : `Pass ${step.round}`}</td>
+                    <td>{step.ai_risk_pct.toFixed(1)}%</td>
+                    <td>{step.human_style_pct.toFixed(1)}</td>
+                    <td className="hide-narrow">{step.overlap_pct.toFixed(1)}%</td>
+                    <td className="hide-narrow">{step.cliches}</td>
+                    <td className="hide-narrow">{step.note}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
       <p className="small muted" style={{ margin: "0.75rem 0 0" }}>
         {after.methodology}. Scores show true computed feature values, never fabricated bypass estimates.
       </p>

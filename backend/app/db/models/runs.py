@@ -48,6 +48,8 @@ class Run(CreatedAtMixin, Base):
         CheckConstraint(f"state IN ({RUN_STATES})", name="state"),
         Index("ix_runs_workspace_created", "workspace_id", "created_at"),
         Index("ix_runs_state_updated", "state", "updated_at"),
+        Index("ix_runs_brief_id", "brief_id"),
+        Index("ix_runs_parent_run_id", "parent_run_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=new_id)

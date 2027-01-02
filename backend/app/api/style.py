@@ -152,12 +152,26 @@ class OverlapOut(BaseModel):
     source_matches: list[SourceMatchOut] = []
 
 
+class OptimizationStepOut(BaseModel):
+    round: int
+    ai_risk_pct: float
+    human_style_pct: float
+    overlap_pct: float
+    cliches: int
+    accepted: bool
+    note: str
+
+
 class OriginalityOut(BaseModel):
     stylometry: StylometricOut
     overlap: OverlapOut
     overlap_target_pct: float
     meets_overlap_target: bool
     methodology: str
+    ai_target_pct: float = 10.0
+    meets_ai_target: bool = False
+    originality_score_pct: float = 100.0
+    human_style_score_pct: float = 100.0
 
 
 class AnalyzeOut(BaseModel):
@@ -197,6 +211,7 @@ class RewriteOut(BaseModel):
     originality_before: OriginalityOut
     originality_after: OriginalityOut
     engine: EngineUsedOut
+    optimization_trace: list[OptimizationStepOut] = []
 
 
 def _originality_out(assessment: originality.OriginalityAssessment) -> OriginalityOut:
@@ -276,7 +291,15 @@ def _originality_out(assessment: originality.OriginalityAssessment) -> Originali
         overlap_target_pct=assessment.overlap_target_pct,
         meets_overlap_target=assessment.meets_overlap_target,
         methodology=assessment.methodology,
+        ai_target_pct=assessment.ai_target_pct,
+        meets_ai_target=assessment.meets_ai_target,
+        originality_score_pct=round(max(0.0, 100.0 - ov.overlap_pct), 1),
+        human_style_score_pct=round(max(0.0, 100.0 - st.uniformity_risk_pct), 1),
     )
+
+
+MAX_REFERENCE_PASSAGES = 250
+MAX_REFERENCE_CHUNKS = 400
 
 
 def _named_references(
@@ -290,7 +313,12 @@ def _named_references(
     if run_id is not None:
         run = db.get(Run, run_id)
         if run is not None and run.workspace_id == workspace_id:
-            passages = db.scalars(select(EvidencePassage.text).where(EvidencePassage.run_id == run_id)).all()
+            passages = db.scalars(
+                select(EvidencePassage.text)
+                .where(EvidencePassage.run_id == run_id)
+                .order_by(EvidencePassage.source_id, EvidencePassage.evidence_id)
+                .limit(MAX_REFERENCE_PASSAGES)
+            ).all()
             if passages:
                 sources.append(("Run evidence", "evidence", "\n\n".join(passages)))
     chunk_query = (
@@ -298,7 +326,7 @@ def _named_references(
         .join(Upload, Upload.id == UploadChunk.upload_id)
         .where(UploadChunk.workspace_id == workspace_id)
         .order_by(Upload.created_at.desc(), UploadChunk.chunk_index)
-        .limit(400)
+        .limit(MAX_REFERENCE_CHUNKS)
     )
     if exclude_upload_id is not None:
         chunk_query = chunk_query.where(UploadChunk.upload_id != exclude_upload_id)
@@ -379,6 +407,7 @@ def analyze(
         run_id=body.run_id,
         exclude_upload_id=body.upload_id,
     )
+    db.close()
     rep = style.analyze(text)
     return AnalyzeOut(
         source=source,
@@ -406,10 +435,25 @@ def rewrite(
     engine = EngineUsedOut(kind="rules", note="rewritten with the built-in rules")
     start = text
     llm = ai_engine.engine_llm(db, settings, access.workspace_id) if body.engine == "auto" else None
+    # Release the pooled DB connection before any slow LLM call or CPU-bound style/originality work.
+    db.close()
+    trace: list[OptimizationStepOut] = []
     if llm is not None:
         drafted = model_rewrite(llm, text, body.persona, refs)
         engine = EngineUsedOut(kind="model" if drafted.text else "rules", note=drafted.note)
         start = drafted.text or text
+        trace = [
+            OptimizationStepOut(
+                round=t.round,
+                ai_risk_pct=t.ai_risk_pct,
+                human_style_pct=t.human_style_pct,
+                overlap_pct=t.overlap_pct,
+                cliches=t.cliches,
+                accepted=t.accepted,
+                note=t.note,
+            )
+            for t in drafted.trace
+        ]
     result = style.rewrite(start, body.persona)
     rewritten_text = result.text
     lock = style.fact_lock(text, rewritten_text)
@@ -435,6 +479,7 @@ def rewrite(
         originality_before=_originality_out(orig_before),
         originality_after=_originality_out(orig_after),
         engine=engine,
+        optimization_trace=trace,
         changes=[
             ChangeOut(before=c.before, after=c.after, rules=list(c.rules), accepted=c.accepted)
             for c in result.changes

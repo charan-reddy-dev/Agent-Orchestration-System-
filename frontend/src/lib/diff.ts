@@ -4,10 +4,9 @@ export type DiffRow =
   | { kind: "added"; left: null; right: string }
   | { kind: "changed"; left: string; right: string };
 
-/** Above this many line pairs the quadratic DP table is replaced by linear-space Myers / bounded resync. */
+/** Above this many line pairs the quadratic DP table is replaced by Patience anchors / Myers / paired fallback. */
 const MAX_CELLS = 400_000;
 const MAX_SNAKE_D = 512;
-const RESYNC_WINDOW = 64;
 
 /** Exact DP LCS on a bounded slice, returning raw same/removed/added rows. */
 function diffSliceDp(before: string[], bStart: number, n: number, after: string[], aStart: number, m: number): DiffRow[] {
@@ -105,8 +104,74 @@ function findMiddleSnake(
   return null;
 }
 
-/** Bounded-window anchor resynchronization when a slice has >1,000 edits and exceeds MAX_CELLS. */
-function greedyResync(
+interface Anchor {
+  ai: number;
+  bj: number;
+}
+
+/** Find the Longest Increasing Subsequence of unique lines present exactly once in both slices.
+ *  Runs in O(N + M + U log U) where U is the count of common unique lines. */
+function findPatienceAnchors(
+  a: string[],
+  aStart: number,
+  aEnd: number,
+  b: string[],
+  bStart: number,
+  bEnd: number,
+): { anchors: Anchor[]; anyCommon: boolean } {
+  const uniqueA = new Map<string, number>();
+  for (let i = aStart; i < aEnd; i++) {
+    const line = a[i]!;
+    uniqueA.set(line, uniqueA.has(line) ? -1 : i);
+  }
+  let anyCommon = false;
+  const uniqueB = new Map<string, number>();
+  for (let j = bStart; j < bEnd; j++) {
+    const line = b[j]!;
+    const ai = uniqueA.get(line);
+    if (ai === undefined) continue;
+    anyCommon = true;
+    if (ai < 0) continue;
+    uniqueB.set(line, uniqueB.has(line) ? -1 : j);
+  }
+  if (!anyCommon) return { anchors: [], anyCommon: false };
+
+  // Insertion order of uniqueB is strictly ascending `bj`.
+  const seq: Anchor[] = [];
+  for (const [line, bj] of uniqueB.entries()) {
+    if (bj < 0) continue;
+    seq.push({ ai: uniqueA.get(line)!, bj });
+  }
+  const u = seq.length;
+  if (u === 0) return { anchors: [], anyCommon: true };
+
+  // Standard patience-sorting LIS on `ai` in O(U log U).
+  const tailIdx: number[] = [];
+  const prev = new Int32Array(u).fill(-1);
+  for (let p = 0; p < u; p++) {
+    const curAi = seq[p]!.ai;
+    let lo = 0;
+    let hi = tailIdx.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (seq[tailIdx[mid]!]!.ai < curAi) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo > 0) prev[p] = tailIdx[lo - 1]!;
+    tailIdx[lo] = p;
+  }
+
+  const anchors: Anchor[] = new Array(tailIdx.length);
+  let k = tailIdx[tailIdx.length - 1]!;
+  for (let idx = tailIdx.length - 1; idx >= 0; idx--) {
+    anchors[idx] = seq[k]!;
+    k = prev[k]!;
+  }
+  return { anchors, anyCommon: true };
+}
+
+/** Linear O(N + M) paired fallback when a huge slice shares no usable anchors. */
+function emitPairedFallback(
   a: string[],
   aStart: number,
   aEnd: number,
@@ -115,40 +180,15 @@ function greedyResync(
   bEnd: number,
   out: DiffRow[],
 ): void {
-  let i = aStart;
-  let j = bStart;
-  while (i < aEnd && j < bEnd) {
-    if (a[i] === b[j]) {
-      out.push({ kind: "same", left: a[i++]!, right: b[j++]! });
-      continue;
-    }
-    const maxDi = Math.min(RESYNC_WINDOW, aEnd - i);
-    const maxDj = Math.min(RESYNC_WINDOW, bEnd - j);
-    let bestDi = -1;
-    let bestDj = -1;
-    let bestCost = maxDi + maxDj + 1;
-    for (let di = 0; di < maxDi && di < bestCost; di++) {
-      const target = a[i + di]!;
-      const djLimit = Math.min(maxDj, bestCost - di);
-      for (let dj = 0; dj < djLimit; dj++) {
-        if (target === b[j + dj]) {
-          bestDi = di;
-          bestDj = dj;
-          bestCost = di + dj;
-          break;
-        }
-      }
-    }
-    if (bestDi < 0) {
-      out.push({ kind: "removed", left: a[i++]!, right: null });
-      out.push({ kind: "added", left: null, right: b[j++]! });
-    } else {
-      for (let k = 0; k < bestDi; k++) out.push({ kind: "removed", left: a[i++]!, right: null });
-      for (let k = 0; k < bestDj; k++) out.push({ kind: "added", left: null, right: b[j++]! });
-    }
+  const n = aEnd - aStart;
+  const m = bEnd - bStart;
+  const common = Math.min(n, m);
+  for (let k = 0; k < common; k++) {
+    out.push({ kind: "removed", left: a[aStart + k]!, right: null });
+    out.push({ kind: "added", left: null, right: b[bStart + k]! });
   }
-  while (i < aEnd) out.push({ kind: "removed", left: a[i++]!, right: null });
-  while (j < bEnd) out.push({ kind: "added", left: null, right: b[j++]! });
+  for (let i = aStart + common; i < aEnd; i++) out.push({ kind: "removed", left: a[i]!, right: null });
+  for (let j = bStart + common; j < bEnd; j++) out.push({ kind: "added", left: null, right: b[j]! });
 }
 
 function diffLarge(
@@ -188,16 +228,36 @@ function diffLarge(
   } else if (n * m <= MAX_CELLS) {
     for (const row of diffSliceDp(a, aStart, n, b, bStart, m)) out.push(row);
   } else {
-    const snake = findMiddleSnake(a, aStart, n, b, bStart, m);
-    if (snake && !((snake.x === n && snake.y === m) || (snake.u === 0 && snake.v === 0))) {
-      diffLarge(a, aStart, aStart + snake.x, b, bStart, bStart + snake.y, out);
-      for (let k = 0; k < snake.u - snake.x; k++) {
-        const line = a[aStart + snake.x + k]!;
+    const { anchors, anyCommon } = findPatienceAnchors(a, aStart, aEnd, b, bStart, bEnd);
+    if (anchors.length > 0) {
+      let curA = aStart;
+      let curB = bStart;
+      for (const anchor of anchors) {
+        if (anchor.ai > curA || anchor.bj > curB) {
+          diffLarge(a, curA, anchor.ai, b, curB, anchor.bj, out);
+        }
+        const line = a[anchor.ai]!;
         out.push({ kind: "same", left: line, right: line });
+        curA = anchor.ai + 1;
+        curB = anchor.bj + 1;
       }
-      diffLarge(a, aStart + snake.u, aEnd, b, bStart + snake.v, bEnd, out);
+      if (curA < aEnd || curB < bEnd) {
+        diffLarge(a, curA, aEnd, b, curB, bEnd, out);
+      }
+    } else if (!anyCommon) {
+      emitPairedFallback(a, aStart, aEnd, b, bStart, bEnd, out);
     } else {
-      greedyResync(a, aStart, aEnd, b, bStart, bEnd, out);
+      const snake = findMiddleSnake(a, aStart, n, b, bStart, m);
+      if (snake && !((snake.x === n && snake.y === m) || (snake.u === 0 && snake.v === 0))) {
+        diffLarge(a, aStart, aStart + snake.x, b, bStart, bStart + snake.y, out);
+        for (let k = 0; k < snake.u - snake.x; k++) {
+          const line = a[aStart + snake.x + k]!;
+          out.push({ kind: "same", left: line, right: line });
+        }
+        diffLarge(a, aStart + snake.u, aEnd, b, bStart + snake.v, bEnd, out);
+      } else {
+        emitPairedFallback(a, aStart, aEnd, b, bStart, bEnd, out);
+      }
     }
   }
 
@@ -223,8 +283,9 @@ function pairChangedRows(raw: DiffRow[]): DiffRow[] {
 }
 
 /** Line diff by longest common subsequence, as side-by-side rows. Common prefix/suffix lines
- *  are trimmed first in O(N), and large changed middles use linear-space Myers / bounded
- *  anchor resynchronization so early insertions never corrupt shifted unchanged lines. */
+ *  are trimmed first in O(N), and large changed middles use Patience unique-line anchors
+ *  (with linear-space Myers / paired fallback when no unique anchors exist) so early insertions
+ *  never corrupt shifted unchanged lines. */
 export function diffLines(before: string[], after: string[]): DiffRow[] {
   const n = before.length;
   const m = after.length;

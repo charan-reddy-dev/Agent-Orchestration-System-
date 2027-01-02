@@ -1,5 +1,6 @@
 """Uploads API: ingest permitted documents into a workspace and search them (FR-05)."""
 
+import asyncio
 import uuid
 from datetime import UTC, datetime
 from typing import Annotated
@@ -17,8 +18,17 @@ from app.services import originality, style
 from app.services.audit import audit
 from app.services.ratelimit import user_limit
 from app.services.retention import delete_upload as remove_upload
-from app.services.uploads import ingest_upload, rechunk_workspace, search_chunks
+from app.services.uploads import (
+    UnreadableDocument,
+    extract_upload_document,
+    ingest_upload,
+    rechunk_workspace,
+    record_rejected_upload,
+    search_chunks,
+    validate_upload,
+)
 from app.storage import get_object_store
+from app.tools.extract import ExtractionError
 
 router = APIRouter(prefix="/api/v1/workspaces/{workspace_id}/uploads", tags=["uploads"])
 
@@ -75,15 +85,46 @@ async def create_upload(
     response: Response,
     file: Annotated[UploadFile, File(description="Text-based PDF, .txt, or .md")],
 ) -> UploadOut:
+    # Release the auth/rate-limit connection before reading the upload body so slow clients never
+    # pin a pooled DB connection.
+    db.close()
     data = await file.read(settings.upload_max_bytes + 1)
+    _, media_type, digest = validate_upload(data, file.filename, settings.upload_max_bytes)
+    store = get_object_store()
+
+    existing = db.scalar(
+        select(Upload).where(Upload.workspace_id == access.workspace_id, Upload.sha256 == digest)
+    )
+    if existing is not None:
+        result = ingest_upload(
+            db,
+            store,
+            access.principal,
+            access.workspace_id,
+            filename=file.filename,
+            data=data,
+            max_bytes=settings.upload_max_bytes,
+        )
+        response.status_code = 200
+        return _out(db, result.upload)
+
+    # Release the connection again before CPU-bound PDF/text extraction.
+    db.close()
+    try:
+        document = await asyncio.to_thread(extract_upload_document, data, media_type)
+    except ExtractionError as exc:
+        record_rejected_upload(db, access.principal, access.workspace_id, reason=exc.reason, digest=digest)
+        raise UnreadableDocument(f"Document rejected: {exc.reason.replace('_', ' ')}") from exc
+
     result = ingest_upload(
         db,
-        get_object_store(),
+        store,
         access.principal,
         access.workspace_id,
         filename=file.filename,
         data=data,
         max_bytes=settings.upload_max_bytes,
+        extracted=document,
     )
     if not result.created:
         response.status_code = 200
@@ -97,20 +138,26 @@ def list_uploads(
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[UploadOut]:
+    page = (
+        select(Upload.id)
+        .where(Upload.workspace_id == access.workspace_id)
+        .order_by(Upload.created_at.desc(), Upload.id.desc())
+        .offset(offset)
+        .limit(limit)
+        .cte("upload_page")
+    )
     chunk_counts = (
         select(UploadChunk.upload_id, func.count().label("n"))
-        .where(UploadChunk.workspace_id == access.workspace_id)
+        .join(page, page.c.id == UploadChunk.upload_id)
         .group_by(UploadChunk.upload_id)
         .subquery()
     )
     rows = db.execute(
         select(Upload, func.coalesce(chunk_counts.c.n, 0), User.display_name)
+        .join(page, page.c.id == Upload.id)
         .outerjoin(chunk_counts, chunk_counts.c.upload_id == Upload.id)
         .outerjoin(User, User.id == Upload.created_by)
-        .where(Upload.workspace_id == access.workspace_id)
-        .order_by(Upload.created_at.desc())
-        .offset(offset)
-        .limit(limit)
+        .order_by(Upload.created_at.desc(), Upload.id.desc())
     ).all()
     return [
         UploadOut(
@@ -214,19 +261,22 @@ def analyze_upload(
     text = "\n\n".join(parts)[: style.MAX_CHARS]
     if not text.strip():
         raise Unprocessable("This document has no extracted text")
+    upload_meta = (upload.id, upload.filename, upload.title, upload.pages, upload.text_chars)
     named_refs = _named_references(
         db,
         access.workspace_id,
         run_id=run_id,
         exclude_upload_id=upload.id,
     )
+    # Release the pooled DB connection before CPU-bound ML & plagiarism scoring.
+    db.close()
     assessment = originality.analyze_document(text, named_refs)
     return DocumentAnalysisOut(
-        upload_id=upload.id,
-        filename=upload.filename,
-        title=upload.title,
-        pages=upload.pages,
-        text_chars=upload.text_chars,
+        upload_id=upload_meta[0],
+        filename=upload_meta[1],
+        title=upload_meta[2],
+        pages=upload_meta[3],
+        text_chars=upload_meta[4],
         words_analyzed=assessment.stylometry.word_count,
         prose_sentences=assessment.stylometry.prose_sentences,
         non_prose_lines_skipped=assessment.stylometry.non_prose_lines_skipped,

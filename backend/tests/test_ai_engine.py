@@ -246,12 +246,12 @@ def test_style_studio_rejects_a_model_rewrite_that_changes_a_fact(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     bad = MARKDOWN.replace("40%", "45%")
-    scripted = ScriptedLlm([bad, bad])
+    scripted = ScriptedLlm([bad, bad, bad])
     monkeypatch.setattr(ai_engine, "engine_llm", lambda *_: scripted)
     body = style_post(client, login(team["analyst"]), team["home"], MARKDOWN)
     assert body["engine"]["kind"] == "rules" and "40%" in body["engine"]["note"]
     assert "40%" in body["rewritten"] and "45%" not in body["rewritten"]
-    assert len(scripted.calls) == 2, "one correction round, then the rules"
+    assert len(scripted.calls) == 3, "bounded ML-guided correction rounds, then the rules"
     assert "rejected because it changed or dropped: 40%" in scripted.calls[1]["user"]
 
 
@@ -297,6 +297,7 @@ def test_a_saved_retired_model_is_used_as_its_replacement_without_re_saving(
     gemini = next(p for p in body["providers"] if p["id"] == "gemini")
     assert gemini["models"] == [
         "gemini-4-hydrogen",
+        "gemini-4-helium",
         "gemini-3.1-pro-preview",
         "gemini-4-argon",
         "gemini-4-carbon",
@@ -304,7 +305,12 @@ def test_a_saved_retired_model_is_used_as_its_replacement_without_re_saving(
         "gemini-3.5-flash-lite",
     ]
     free = {m["id"]: m["free_tier"] for m in gemini["model_details"]}
-    assert free["gemini-4-hydrogen"] and not free["gemini-4-argon"] and not free["gemini-3.1-pro-preview"]
+    assert (
+        free["gemini-4-hydrogen"]
+        and free["gemini-4-helium"]
+        and not free["gemini-4-argon"]
+        and not free["gemini-3.1-pro-preview"]
+    )
     assert body["roles"] == [
         {
             "role": "Planner, writer, reviewer and Style studio",

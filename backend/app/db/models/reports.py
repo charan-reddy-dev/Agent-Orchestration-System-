@@ -3,7 +3,7 @@
 import uuid
 from typing import Any
 
-from sqlalchemy import CheckConstraint, ForeignKey, Index, Integer, String
+from sqlalchemy import CheckConstraint, ForeignKey, Index, Integer, String, desc
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -34,6 +34,8 @@ class ReportExport(CreatedAtMixin, Base):
     __table_args__ = (
         CheckConstraint("kind IN ('approved', 'draft')", name="kind"),
         Index("ix_report_exports_run_id", "run_id"),
+        Index("ix_report_exports_approval_id", "approval_id"),
+        Index("ix_report_exports_run_created", "run_id", desc("created_at")),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=new_id)

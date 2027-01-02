@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router";
 
 import type { DocumentAnalysis, SentenceScore } from "../api/types";
+import { auditFromDocument, downloadAudit } from "../lib/auditReport";
 import { Ring } from "./Ring";
 import { Card } from "./ui";
 
@@ -54,6 +55,10 @@ export function DocumentAnalysisPanel({
 
   const aiFlaggedPct = st.ai_flagged_pct ?? 0;
   const tfidfPct = ov.tfidf_similarity_pct ?? 0;
+  const originalityScore = orig.originality_score_pct ?? Math.max(0, Number((100 - ov.overlap_pct).toFixed(1)));
+  const humanStyleScore =
+    orig.human_style_score_pct ?? Math.max(0, Number((100 - st.uniformity_risk_pct).toFixed(1)));
+  const auditInput = auditFromDocument(analysis);
 
   return (
     <Card
@@ -61,6 +66,30 @@ export function DocumentAnalysisPanel({
       className="analysis-panel"
       actions={
         <div className="row wrap">
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => downloadAudit(auditInput, "html")}
+            aria-label="Download printable HTML audit report"
+          >
+            Audit .html
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={() => downloadAudit(auditInput, "md")}
+            aria-label="Download Markdown audit report"
+          >
+            Audit .md
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={() => downloadAudit(auditInput, "json")}
+            aria-label="Download JSON audit report"
+          >
+            Audit .json
+          </button>
           <Link
             className="btn btn-primary"
             to={`/w/${workspaceId}/style?upload=${analysis.upload_id}`}
@@ -108,7 +137,8 @@ export function DocumentAnalysisPanel({
                   {ov.overlap_pct.toFixed(1)}%
                 </p>
                 <p className="small muted" style={{ margin: 0 }}>
-                  {ov.sources_compared} source(s) checked · longest match {ov.longest_match_words} words
+                  Originality score: <strong>{originalityScore.toFixed(1)} / 100</strong> · {ov.sources_compared}{" "}
+                  source(s) checked · longest match {ov.longest_match_words} words
                 </p>
               </div>
             </div>
@@ -175,6 +205,7 @@ export function DocumentAnalysisPanel({
                   {st.uniformity_risk_pct.toFixed(1)}%
                 </p>
                 <p className="small muted" style={{ margin: 0 }}>
+                  Human-like style: <strong>{humanStyleScore.toFixed(1)} / 100</strong> ·{" "}
                   {aiFlaggedPct.toFixed(1)}% of prose words flagged across {flaggedCount} sentence(s)
                 </p>
               </div>
