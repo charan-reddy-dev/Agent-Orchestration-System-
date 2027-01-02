@@ -25,29 +25,10 @@ const scoreTone = (score: number) => (score >= 85 ? "success" : score >= 60 ? "w
 export const RunInspector = memo(function RunInspector({ runId }: { runId: string }) {
   const inspector = useRunInspector(runId);
   const [view, setView] = useState<View>("fidelity");
-  const [selectedPair, setSelectedPair] = useState<number | null>(null);
-
-  const data = inspector.data;
-  const pair =
-    data && data.diffs.length > 0
-      ? selectedPair !== null && selectedPair >= 0 && selectedPair < data.diffs.length
-        ? selectedPair
-        : data.diffs.length - 1
-      : 0;
-  const diff = data?.diffs[pair];
-  const before = data?.versions.find((v) => v.version === diff?.from_version);
-  const after = data?.versions.find((v) => v.version === diff?.to_version);
-  const beforeText = useStableLines(before?.text);
-  const afterText = useStableLines(after?.text);
-  // Hoisted above the tab conditional so switching away from Fidelity and back never recomputes large diffs.
-  const rows = useMemo(
-    () => (beforeText && afterText ? diffLines(beforeText, afterText) : []),
-    [beforeText, afterText],
-  );
 
   if (inspector.isPending) return <InspectorSkeleton />;
   if (inspector.isError) return <ErrorBanner error={inspector.error} title="Could not load the inspector" />;
-  const resolved = inspector.data;
+  const data = inspector.data;
 
   return (
     <section className="card inspector" aria-labelledby="inspector-title" data-testid="run-inspector">
@@ -68,20 +49,10 @@ export const RunInspector = memo(function RunInspector({ runId }: { runId: strin
           ))}
         </div>
       </header>
-      {view === "fidelity" && (
-        <FidelityView
-          data={resolved}
-          pair={pair}
-          onSelectPair={setSelectedPair}
-          diff={diff}
-          before={before}
-          after={after}
-          rows={rows}
-        />
-      )}
-      {view === "trace" && <TraceView data={resolved} />}
-      {view === "critic" && <CriticView data={resolved} />}
-      {view === "budgets" && <BudgetsView data={resolved} />}
+      {view === "fidelity" && <FidelityView data={data} />}
+      {view === "trace" && <TraceView data={data} />}
+      {view === "critic" && <CriticView data={data} />}
+      {view === "budgets" && <BudgetsView data={data} />}
     </section>
   );
 });
@@ -108,24 +79,15 @@ function useStableLines(lines: string[] | undefined): string[] | undefined {
   return lines;
 }
 
-function FidelityView({
-  data,
-  pair,
-  onSelectPair,
-  diff,
-  before,
-  after,
-  rows,
-}: {
-  data: Inspector;
-  pair: number;
-  onSelectPair: (pair: number) => void;
-  diff: Inspector["diffs"][number] | undefined;
-  before: Inspector["versions"][number] | undefined;
-  after: Inspector["versions"][number] | undefined;
-  rows: ReturnType<typeof diffLines>;
-}) {
+function FidelityView({ data }: { data: Inspector }) {
   const versions = data.versions;
+  const [pair, setPair] = useState<number>(Math.max(0, data.diffs.length - 1));
+  const diff = data.diffs[pair];
+  const before = versions.find((v) => v.version === diff?.from_version);
+  const after = versions.find((v) => v.version === diff?.to_version);
+  const beforeText = useStableLines(before?.text);
+  const afterText = useStableLines(after?.text);
+  const rows = useMemo(() => (beforeText && afterText ? diffLines(beforeText, afterText) : []), [beforeText, afterText]);
 
   if (versions.length === 0) {
     return (
@@ -191,7 +153,7 @@ function FidelityView({
             {data.diffs.length > 1 && (
               <label className="small">
                 Compare{" "}
-                <select value={pair} onChange={(event) => onSelectPair(Number(event.target.value))}>
+                <select value={pair} onChange={(event) => setPair(Number(event.target.value))}>
                   {data.diffs.map((d, i) => (
                     <option key={`${d.from_version}-${d.to_version}`} value={i}>
                       v{d.from_version} → v{d.to_version}

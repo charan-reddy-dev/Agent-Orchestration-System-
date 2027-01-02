@@ -134,38 +134,21 @@ const DATE_TIME_FORMAT = new Intl.DateTimeFormat(undefined, { dateStyle: "medium
 const DATE_FORMAT = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 const TIME_FORMAT = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
-const FORMAT_CACHE_LIMIT = 2048;
-
-function makeCachedFormatter(formatter: Intl.DateTimeFormat): (iso: string) => string {
-  const cache = new Map<string, string>();
-  return (iso: string): string => {
-    const hit = cache.get(iso);
-    if (hit !== undefined) return hit;
-    const date = new Date(iso);
-    const formatted = Number.isNaN(date.getTime()) ? "Invalid Date" : formatter.format(date);
-    if (cache.size >= FORMAT_CACHE_LIMIT) {
-      const oldest = cache.keys().next().value;
-      if (oldest !== undefined) cache.delete(oldest);
-    }
-    cache.set(iso, formatted);
-    return formatted;
-  };
+function formatWith(formatter: Intl.DateTimeFormat, iso: string): string {
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? "Invalid Date" : formatter.format(date);
 }
 
-const formatDateTimeCached = makeCachedFormatter(DATE_TIME_FORMAT);
-const formatDateCached = makeCachedFormatter(DATE_FORMAT);
-const formatTimeCached = makeCachedFormatter(TIME_FORMAT);
-
 export function formatDateTime(iso: string): string {
-  return formatDateTimeCached(iso);
+  return formatWith(DATE_TIME_FORMAT, iso);
 }
 
 export function formatDate(iso: string): string {
-  return formatDateCached(iso);
+  return formatWith(DATE_FORMAT, iso);
 }
 
 export function formatTime(iso: string): string {
-  return formatTimeCached(iso);
+  return formatWith(TIME_FORMAT, iso);
 }
 
 export const ROLE_LABELS: Record<Role, string> = { analyst: "Analyst", reviewer: "Reviewer", admin: "Admin" };

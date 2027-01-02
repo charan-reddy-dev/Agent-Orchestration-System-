@@ -198,10 +198,6 @@ def _originality_out(assessment: originality.OriginalityAssessment) -> Originali
     )
 
 
-MAX_REFERENCE_PASSAGES = 250
-MAX_REFERENCE_CHUNKS = 250
-
-
 def _reference_texts(
     db: DbSession,
     workspace_id: uuid.UUID,
@@ -213,21 +209,12 @@ def _reference_texts(
     if run_id is not None:
         run = db.get(Run, run_id)
         if run is not None and run.workspace_id == workspace_id:
-            passages = db.scalars(
-                select(EvidencePassage.text)
-                .where(EvidencePassage.run_id == run_id)
-                .order_by(EvidencePassage.source_id, EvidencePassage.evidence_id)
-                .limit(MAX_REFERENCE_PASSAGES)
-            ).all()
+            passages = db.scalars(select(EvidencePassage.text).where(EvidencePassage.run_id == run_id)).all()
             refs.extend(passages)
     chunk_query = select(UploadChunk.text).where(UploadChunk.workspace_id == workspace_id)
     if exclude_upload_id is not None:
         chunk_query = chunk_query.where(UploadChunk.upload_id != exclude_upload_id)
-    refs.extend(
-        db.scalars(
-            chunk_query.order_by(UploadChunk.upload_id, UploadChunk.chunk_index).limit(MAX_REFERENCE_CHUNKS)
-        ).all()
-    )
+    refs.extend(db.scalars(chunk_query.limit(250)).all())
     return refs
 
 
@@ -281,7 +268,6 @@ def analyze(
         run_id=body.run_id,
         exclude_upload_id=body.upload_id,
     )
-    db.close()
     rep = style.analyze(text)
     return AnalyzeOut(
         source=source,
@@ -308,8 +294,6 @@ def rewrite(
     engine = EngineUsedOut(kind="rules", note="rewritten with the built-in rules")
     start = text
     llm = ai_engine.engine_llm(db, settings, access.workspace_id) if body.engine == "auto" else None
-    # Release the pooled DB connection before any slow LLM call or CPU-bound style/originality work.
-    db.close()
     if llm is not None:
         drafted = model_rewrite(llm, text, body.persona, refs)
         engine = EngineUsedOut(kind="model" if drafted.text else "rules", note=drafted.note)

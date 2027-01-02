@@ -207,6 +207,5 @@ def test_engine(
         if found is None:
             raise Unprocessable("No model is configured: paste a key first")
         llm = found
-    db.close()
     result = ai_engine.ping(llm)
     return TestOut(ok=result.ok, latency_ms=result.latency_ms, model=result.model, detail=result.detail)

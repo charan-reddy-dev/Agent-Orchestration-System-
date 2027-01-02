@@ -15,7 +15,6 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
-    desc,
     func,
     text,
 )
@@ -102,7 +101,6 @@ class OidcLoginState(CreatedAtMixin, Base):
     """Single-use authorization-request state (state, nonce, PKCE verifier)."""
 
     __tablename__ = "oidc_login_states"
-    __table_args__ = (Index("ix_oidc_login_states_expires_at", "expires_at"),)
 
     state_sha256: Mapped[str] = mapped_column(String(64), primary_key=True)
     nonce: Mapped[str] = mapped_column(String(128), nullable=False)
@@ -115,7 +113,6 @@ class AuditEvent(CreatedAtMixin, Base):
     """Restricted operator/security log. No secrets, no source text."""
 
     __tablename__ = "audit_events"
-    __table_args__ = (Index("ix_audit_events_workspace_id_desc", "workspace_id", desc("id")),)
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
     workspace_id: Mapped[uuid.UUID | None] = mapped_column(

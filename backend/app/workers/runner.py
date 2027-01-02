@@ -48,7 +48,7 @@ from app.providers.open_search import OpenWebSearch
 from app.providers.search import FakeSearch, SearchProvider
 from app.providers.tavily import TavilySearch
 from app.services.ai_engine import default_llm, workspace_llm
-from app.services.events import append_event, broadcaster, set_run_state
+from app.services.events import append_event, set_run_state
 from app.services.ratelimit import purge_old_windows
 from app.tools.fetcher import Fetcher, FetchPolicy, SafeFetcher
 from app.workers import jobs
@@ -225,7 +225,6 @@ def process_one(
             return outcome
     finally:
         heartbeat.stop.set()
-        heartbeat.join(timeout=2.0)
 
 
 def _run_pass(ctx: RunContext, worker_id: str) -> str:
@@ -467,7 +466,7 @@ def run_loop(
             continue
         delay = settings.worker_poll_seconds
         if outcome == "no_job":
-            broadcaster.wait_job_wakeup(settings.worker_poll_seconds, stopping)
+            stopping.wait(settings.worker_poll_seconds)
 
 
 def _maintenance(settings: Settings, sm: sessionmaker[Session]) -> None:

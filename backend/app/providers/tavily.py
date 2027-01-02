@@ -5,25 +5,15 @@ so provenance (retrieval time, content hash) is ours. Errors are classified: rat
 5xx are transient (retried by the worker with backoff); auth and plan-limit errors are not.
 """
 
-import http.cookiejar
-import ssl
-from functools import lru_cache
 from typing import Any
 
 import httpx
 from pydantic import SecretStr
 
 from app.providers.search import SearchHit, SearchResponse
-from app.tools.fetcher import shared_ssl_context
 from app.workflow.errors import StepFailed, TransientError
 
 TAVILY_URL = "https://api.tavily.com/search"
-
-
-@lru_cache(maxsize=4)
-def _shared_client(ssl_context: ssl.SSLContext) -> httpx.Client:
-    jar = http.cookiejar.CookieJar(policy=http.cookiejar.DefaultCookiePolicy(allowed_domains=[]))
-    return httpx.Client(verify=ssl_context, cookies=jar)
 
 
 class TavilySearch:
@@ -33,9 +23,7 @@ class TavilySearch:
         self, api_key: SecretStr, *, http: httpx.Client | None = None, timeout: float = 20.0
     ) -> None:
         self._api_key = api_key
-        self._timeout = timeout
-        self._pass_timeout = http is None
-        self._http = http if http is not None else _shared_client(shared_ssl_context())
+        self._http = http or httpx.Client(timeout=timeout)
 
     def search(
         self,
@@ -58,14 +46,10 @@ class TavilySearch:
             body["include_domains"] = allowed_domains
         if blocked_domains:
             body["exclude_domains"] = blocked_domains
-        kwargs: dict[str, Any] = {
-            "json": body,
-            "headers": {"Authorization": f"Bearer {self._api_key.get_secret_value()}"},
-        }
-        if self._pass_timeout:
-            kwargs["timeout"] = self._timeout
         try:
-            response = self._http.post(TAVILY_URL, **kwargs)
+            response = self._http.post(
+                TAVILY_URL, json=body, headers={"Authorization": f"Bearer {self._api_key.get_secret_value()}"}
+            )
         except httpx.TimeoutException as exc:
             raise TransientError("search provider timeout") from exc
         except httpx.TransportError as exc:

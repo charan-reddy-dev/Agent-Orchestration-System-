@@ -14,18 +14,13 @@ Gemini 3 and 4 ignore `temperature`; `minimal` is rejected by 3.8 Flash and Gemi
 """
 
 import hashlib
-import http.cookiejar
-import ssl
 import threading
-import weakref
 from dataclasses import dataclass
-from functools import lru_cache
 from typing import Any
 
 import httpx
 
 from app.providers.llm import LlmResult, LlmUsage
-from app.tools.fetcher import shared_ssl_context
 from app.workflow.errors import StepFailed, TransientError
 
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
@@ -59,27 +54,16 @@ FALLBACK_CHAIN: tuple[str, ...] = (
     "gemini-3.1-pro-preview",
 )
 # Requests in flight per API key across this process: parallel researchers queue here instead
-# of bursting through a free-tier requests-per-minute limit. WeakValueDictionary drops idle keys
-# so long-running workers with rotating keys do not leak memory.
+# of bursting through a free-tier requests-per-minute limit.
 MAX_CONCURRENT_PER_KEY = 2
-_SLOTS: weakref.WeakValueDictionary[str, threading.BoundedSemaphore] = weakref.WeakValueDictionary()
+_SLOTS: dict[str, threading.BoundedSemaphore] = {}
 _SLOTS_LOCK = threading.Lock()
 
 
 def _slot(key: str) -> threading.BoundedSemaphore:
     digest = hashlib.sha256(key.encode()).hexdigest()[:16]
     with _SLOTS_LOCK:
-        slot = _SLOTS.get(digest)
-        if slot is None:
-            slot = threading.BoundedSemaphore(MAX_CONCURRENT_PER_KEY)
-            _SLOTS[digest] = slot
-        return slot
-
-
-@lru_cache(maxsize=4)
-def _shared_client(ssl_context: ssl.SSLContext) -> httpx.Client:
-    jar = http.cookiejar.CookieJar(policy=http.cookiejar.DefaultCookiePolicy(allowed_domains=[]))
-    return httpx.Client(verify=ssl_context, cookies=jar)
+        return _SLOTS.setdefault(digest, threading.BoundedSemaphore(MAX_CONCURRENT_PER_KEY))
 
 
 # Retired or redirected IDs (Gemini API deprecations page) and what this app uses instead.
@@ -154,8 +138,7 @@ class GeminiLlm:
         self._temperature = temperature
         self._timeout = timeout_seconds
         self._fallback = fallback_models
-        self._pass_timeout = client is None
-        self._client = client if client is not None else _shared_client(shared_ssl_context())
+        self._client = client or httpx.Client(timeout=timeout_seconds)
         chain = [m for m in FALLBACK_CHAIN if m != self.model] if fallback_models else []
         self._chain = [self.model, *chain]
 
@@ -166,7 +149,7 @@ class GeminiLlm:
         if role != "research":
             return self
         model = self.model if self.model in ("gemini-3.8-flash", "gemini-3.5-flash-lite") else DEFAULT_MODEL
-        routed = GeminiLlm(
+        return GeminiLlm(
             self._key,
             model,
             temperature=self._temperature,
@@ -175,8 +158,6 @@ class GeminiLlm:
             fallback_models=self._fallback,
             thinking_level="low",
         )
-        routed._pass_timeout = self._pass_timeout
-        return routed
 
     def output_cap(self, max_output_tokens: int) -> int:
         """The output limit actually sent (thinking included), for the budget reservation."""
@@ -267,13 +248,13 @@ class GeminiLlm:
             "contents": [{"role": "user", "parts": [{"text": user}]}],
             "generationConfig": config,
         }
-        kwargs: dict[str, Any] = {"json": body, "headers": {"x-goog-api-key": self._key}}
-        if self._pass_timeout:
-            kwargs["timeout"] = self._timeout
-        slot = _slot(self._key)
         try:
-            with slot:
-                return self._client.post(f"{GEMINI_BASE_URL}/models/{model}:generateContent", **kwargs)
+            with _slot(self._key):
+                return self._client.post(
+                    f"{GEMINI_BASE_URL}/models/{model}:generateContent",
+                    json=body,
+                    headers={"x-goog-api-key": self._key},
+                )
         except httpx.TimeoutException as exc:
             raise TransientError("model provider timeout") from exc
         except httpx.TransportError as exc:

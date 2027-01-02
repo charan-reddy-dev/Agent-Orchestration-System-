@@ -111,16 +111,14 @@ def _extract_bearer_token(authorization: str | None) -> str:
 
 
 @router.get("/config", response_model=AuthConfigOut)
-def auth_config(response: Response, settings: AppSettings) -> AuthConfigOut:
+def auth_config(settings: AppSettings) -> AuthConfigOut:
     """Public: what the sign-in page should offer. Reveals no account information."""
-    response.headers["Cache-Control"] = "public, max-age=300"
     return AuthConfigOut(provider_label=settings.provider_label, signup_mode=settings.effective_signup_mode)
 
 
 @router.get("/neon/config", response_model=NeonAuthConfigOut)
-def neon_auth_config(response: Response, settings: AppSettings) -> NeonAuthConfigOut:
+def neon_auth_config(settings: AppSettings) -> NeonAuthConfigOut:
     """Public: Neon Managed Better Auth endpoint when configured for email/password auth."""
-    response.headers["Cache-Control"] = "public, max-age=300"
     return NeonAuthConfigOut(
         enabled=settings.neon_auth_enabled,
         base_url=settings.neon_auth_base_url,

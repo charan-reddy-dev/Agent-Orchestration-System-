@@ -8,13 +8,10 @@ staleness, workspace scope, SSRF rules) is enforced here in code, never by promp
 import hashlib
 import uuid
 from datetime import UTC, datetime
-from typing import Any
 from urllib.parse import urlsplit
 
 from sqlalchemy import func, select, update
-from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlalchemy.orm import Session
+from sqlalchemy.dialects.postgresql import insert
 
 from app.agents.base import EvidenceRef
 from app.db.models import EvidencePassage, Run, Source, ToolExecution
@@ -42,11 +39,6 @@ MAX_UPLOAD_RESULTS = 5
 
 def sha256_hex(text: str | bytes) -> str:
     return hashlib.sha256(text.encode() if isinstance(text, str) else text).hexdigest()
-
-
-def _dialect_insert(session: Session) -> Any:
-    bind = session.get_bind()
-    return sqlite_insert if bind is not None and bind.dialect.name == "sqlite" else pg_insert
 
 
 class RunResearchTools:
@@ -207,30 +199,9 @@ class RunResearchTools:
         passages: list[tuple[str | None, str]],
     ) -> list[EvidenceRef]:
         refs: list[EvidenceRef] = []
-        passage_rows: list[dict[str, Any]] = []
-        for index, (locator, text) in enumerate(passages, 1):
-            text_sha = sha256_hex(text)
-            evidence_id = "ev-" + sha256_hex(f"{source_id}|{locator}|{index}|{text_sha}")[:16]
-            passage_rows.append(
-                {
-                    "run_id": self.ctx.run_id,
-                    "evidence_id": evidence_id,
-                    "workspace_id": self.ctx.workspace_id,
-                    "source_id": source_id,
-                    "task_id": self.task_id,
-                    "locator": (locator or f"passage {index}")[:200],
-                    "text": text,
-                    "text_sha256": text_sha,
-                    "fencing_token": self.ctx.lease.token,
-                }
-            )
-            refs.append(EvidenceRef(evidence_id, source_id, text))
-        source_sha = content_sha or sha256_hex("".join(p for _, p in passages))
-        retrieved_at = datetime.now(UTC)
         with self.ctx.fenced() as session:
-            dialect_insert = _dialect_insert(session)
-            src_inserted = session.execute(
-                dialect_insert(Source)
+            session.execute(
+                insert(Source)
                 .values(
                     run_id=self.ctx.run_id,
                     source_id=source_id,
@@ -239,45 +210,45 @@ class RunResearchTools:
                     url=url,
                     upload_id=upload_id,
                     title=title[:500],
-                    retrieved_at=retrieved_at,
+                    retrieved_at=datetime.now(UTC),
                     published_on=published_on,
                     fetch_status="fetched",
-                    content_sha256=source_sha,
+                    content_sha256=content_sha or sha256_hex("".join(p for _, p in passages)),
                 )
                 .on_conflict_do_nothing()
-                .returning(Source.source_id)
-            ).first()
-            inserted_passages = 0
-            # Chunk at 500 rows (4,500 bind params) to stay safely under SQLite/PG parameter limits.
-            for offset in range(0, len(passage_rows), 500):
-                batch = passage_rows[offset : offset + 500]
-                inserted_rows = session.execute(
-                    dialect_insert(EvidencePassage)
-                    .values(batch)
+            )
+            for index, (locator, text) in enumerate(passages, 1):
+                evidence_id = "ev-" + sha256_hex(f"{source_id}|{locator}|{index}|{sha256_hex(text)}")[:16]
+                session.execute(
+                    insert(EvidencePassage)
+                    .values(
+                        run_id=self.ctx.run_id,
+                        evidence_id=evidence_id,
+                        workspace_id=self.ctx.workspace_id,
+                        source_id=source_id,
+                        task_id=self.task_id,
+                        locator=(locator or f"passage {index}")[:200],
+                        text=text,
+                        text_sha256=sha256_hex(text),
+                        fencing_token=self.ctx.lease.token,
+                    )
                     .on_conflict_do_nothing()
-                    .returning(EvidencePassage.evidence_id)
-                ).all()
-                inserted_passages += len(inserted_rows)
-            if src_inserted is not None or inserted_passages > 0:
-                append_event(
-                    session,
-                    self.ctx.run_id,
-                    self.ctx.workspace_id,
-                    "source_collected",
-                    {
-                        "task_id": self.task_id,
-                        "source_id": source_id,
-                        "kind": kind,
-                        "passages": inserted_passages,
-                    },
                 )
+                refs.append(EvidenceRef(evidence_id, source_id, text))
+            append_event(
+                session,
+                self.ctx.run_id,
+                self.ctx.workspace_id,
+                "source_collected",
+                {"task_id": self.task_id, "source_id": source_id, "kind": kind, "passages": len(refs)},
+            )
         return refs
 
     def _record_failure(self, hit: SearchHit, source_id: str, reason: str) -> None:
         """FR-05: failed fetches are recorded, never represented as read sources."""
         with self.ctx.fenced() as session:
             session.execute(
-                _dialect_insert(session)(Source)
+                insert(Source)
                 .values(
                     run_id=self.ctx.run_id,
                     source_id=source_id,

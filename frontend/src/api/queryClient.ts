@@ -32,15 +32,9 @@ export function createQueryClient(navigate?: (url: string) => void): QueryClient
     }),
     defaultOptions: {
       queries: {
-        // Retry transient failures only; 4xx responses and client-side timeouts are definitive.
-        retry: (failureCount, error) => {
-          if (failureCount >= 2) return false;
-          if (error instanceof ApiError) {
-            if (error.status >= 400 && error.status < 500) return false;
-            if (error.code === "timeout") return false;
-          }
-          return true;
-        },
+        // Retry transient failures only; 4xx responses are definitive.
+        retry: (failureCount, error) =>
+          failureCount < 2 && !(error instanceof ApiError && error.status >= 400 && error.status < 500),
         refetchOnWindowFocus: true,
       },
       mutations: {

@@ -49,76 +49,6 @@ from app.services.runs import MAX_HUMAN_REVISIONS, MAX_MANUAL_RETRIES
 AnchorKind = Literal["number", "quote", "link", "citation"]
 _QUOTE = re.compile(r"[\"“]([^\"”]{3,200})[\"”]")
 _LINK = re.compile(r"https?://[^\s)\]>\"']+")
-_QUOTED_SPAN = re.compile(r'["\u201c][^"\u201d\n]{1,500}["\u201d]|\[[^\]\n]{1,80}\]|https?://\S+')
-_TOK = re.compile(r"[a-z0-9]+")
-_INSPECTOR_EVENT_TYPES = (
-    "state_changed",
-    "retry_scheduled",
-    "step_failed",
-    "review_completed",
-    "run_retried",
-)
-
-
-def _shared_overlap_pcts(
-    proses: Sequence[str],
-    reference_texts: Sequence[str],
-    *,
-    shingle_size: int = 5,
-) -> list[float | None]:
-    """Compute per-version unquoted k-gram overlap in a single pass over `reference_texts`,
-    avoiding re-tokenizing all evidence passages once per report version."""
-    refs = [r for r in reference_texts if r and r.strip()]
-    if not refs:
-        return [None] * len(proses)
-    tokenized: list[list[str]] = []
-    targets_per_doc: list[set[tuple[str, ...]]] = []
-    all_targets: set[tuple[str, ...]] = set()
-    for prose in proses:
-        if not prose.strip():
-            tokenized.append([])
-            targets_per_doc.append(set())
-            continue
-        toks = _TOK.findall(_QUOTED_SPAN.sub(" ", prose).lower())
-        tokenized.append(toks)
-        if len(toks) >= shingle_size:
-            t_set = {tuple(toks[i : i + shingle_size]) for i in range(len(toks) - shingle_size + 1)}
-            targets_per_doc.append(t_set)
-            all_targets.update(t_set)
-        else:
-            targets_per_doc.append(set())
-    matched_all: set[tuple[str, ...]] = set()
-    if all_targets:
-        target_len = len(all_targets)
-        for ref in refs:
-            ref_toks = _TOK.findall(ref.lower())
-            if len(ref_toks) < shingle_size:
-                continue
-            for i in range(len(ref_toks) - shingle_size + 1):
-                sh = tuple(ref_toks[i : i + shingle_size])
-                if sh in all_targets:
-                    matched_all.add(sh)
-            if len(matched_all) == target_len:
-                break
-    out: list[float | None] = []
-    for prose, toks, doc_targets in zip(proses, tokenized, targets_per_doc, strict=True):
-        if not prose.strip():
-            out.append(None)
-            continue
-        if len(toks) < shingle_size or not doc_targets or not matched_all:
-            out.append(0.0)
-            continue
-        doc_matched = doc_targets & matched_all
-        if not doc_matched:
-            out.append(0.0)
-            continue
-        covered = [False] * len(toks)
-        for i in range(len(toks) - shingle_size + 1):
-            if tuple(toks[i : i + shingle_size]) in doc_matched:
-                for j in range(i, i + shingle_size):
-                    covered[j] = True
-        out.append(round(100.0 * sum(covered) / len(toks), 1))
-    return out
 
 
 # --- pure fidelity functions (unit-tested without a database) -----------------------------------
@@ -160,11 +90,6 @@ def version_fidelity(
     evidence: dict[str, str],
     findings: dict[str, int],
     review_outcome: str | None,
-    *,
-    ev_numbers: dict[str, set[str]] | None = None,
-    ev_words: dict[str, set[str]] | None = None,
-    precomputed_overlap_pct: float | None = None,
-    reference_texts: Sequence[str] | None = None,
 ) -> VersionFidelity:
     """Deterministic quality of one report version. `evidence` maps evidence ids of this run to
     their cited text (title and passage). The score weighs resolvable citations (40), stated
@@ -174,8 +99,8 @@ def version_fidelity(
     stated = found = 0
     checked = supported = 0
     lines: list[str] = []
-    nums_cache = ev_numbers if ev_numbers is not None else {}
-    words_cache = ev_words if ev_words is not None else {}
+    ev_numbers: dict[str, set[str]] = {}
+    ev_words: dict[str, set[str]] = {}
     for section in draft.sections:
         lines.append(f"## {section.title}")
         for claim in section.claims:
@@ -192,15 +117,15 @@ def version_fidelity(
                 text_e = evidence.get(e)
                 if text_e is None:
                     continue
-                nums_e = nums_cache.get(e)
+                nums_e = ev_numbers.get(e)
                 if nums_e is None:
                     nums_e = numbers(text_e)
-                    nums_cache[e] = nums_e
+                    ev_numbers[e] = nums_e
                 cited_nums |= nums_e
-                words_e = words_cache.get(e)
+                words_e = ev_words.get(e)
                 if words_e is None:
                     words_e = content_words(text_e)
-                    words_cache[e] = words_e
+                    ev_words[e] = words_e
                 cited_words |= words_e
             claim_numbers = numbers(claim.text)
             stated += len(claim_numbers)
@@ -222,18 +147,11 @@ def version_fidelity(
     uniformity_risk_pct: float | None = None
     source_overlap_pct: float | None = None
     if prose.strip():
-        from app.services import originality, style
+        from app.services import originality
 
-        rep = style.analyze(prose)
-        if precomputed_overlap_pct is not None:
-            stylometry = originality.classify_stylometry(prose, report=rep)
-            uniformity_risk_pct = stylometry.uniformity_risk_pct
-            source_overlap_pct = precomputed_overlap_pct if evidence else None
-        else:
-            ref_list = reference_texts if reference_texts is not None else list(evidence.values())
-            assessment = originality.analyze_originality(prose, ref_list, report=rep)
-            uniformity_risk_pct = assessment.stylometry.uniformity_risk_pct
-            source_overlap_pct = assessment.overlap.overlap_pct if evidence else None
+        assessment = originality.analyze_originality(prose, list(evidence.values()))
+        uniformity_risk_pct = assessment.stylometry.uniformity_risk_pct
+        source_overlap_pct = assessment.overlap.overlap_pct if evidence else None
 
     return VersionFidelity(
         version=draft.report_version,
@@ -386,31 +304,24 @@ class InspectorOut(BaseModel):
     budgets: list[Budget]
 
 
-def _state_durations(
-    events: Sequence[tuple[str, dict[str, object], datetime]], now: datetime, current: str
-) -> dict[str, int]:
+def _state_durations(events: Sequence[RunEvent], now: datetime, current: str) -> dict[str, int]:
     durations: dict[str, int] = {}
     state, since = "QUEUED", None
-    for event_type, payload, created_at in events:
-        if event_type != "state_changed":
+    for event in events:
+        if event.event_type != "state_changed":
             continue
         if since is not None:
-            durations[state] = durations.get(state, 0) + int((created_at - since).total_seconds() * 1000)
-        state, since = str(payload.get("to", state)), created_at
+            durations[state] = durations.get(state, 0) + int(
+                (event.created_at - since).total_seconds() * 1000
+            )
+        state, since = str(event.payload.get("to", state)), event.created_at
     if since is not None and state == current:
         durations[state] = durations.get(state, 0) + max(0, int((now - since).total_seconds() * 1000))
     return durations
 
 
 def inspect_run(db: Session, run: Run) -> InspectorOut:
-    raw_events = db.execute(
-        select(RunEvent.event_type, RunEvent.payload, RunEvent.created_at)
-        .where(RunEvent.run_id == run.id, RunEvent.event_type.in_(_INSPECTOR_EVENT_TYPES))
-        .order_by(RunEvent.id)
-    ).all()
-    events: list[tuple[str, dict[str, object], datetime]] = [
-        (event_type, payload, created_at) for event_type, payload, created_at in raw_events
-    ]
+    events = db.scalars(select(RunEvent).where(RunEvent.run_id == run.id).order_by(RunEvent.id)).all()
     now = db.scalar(select(func.now()))
     assert now is not None
 
@@ -443,23 +354,23 @@ def inspect_run(db: Session, run: Run) -> InspectorOut:
     ]
     retries = [
         RetryOut(
-            at=created_at,
-            attempt=int(str(payload.get("attempt", 0))),
-            delay_seconds=float(str(payload.get("delay_seconds", 0))),
-            reason=str(payload.get("reason", ""))[:200],
-            circuit_open="circuit open" in str(payload.get("reason", "")),
+            at=e.created_at,
+            attempt=int(e.payload.get("attempt", 0)),
+            delay_seconds=float(e.payload.get("delay_seconds", 0)),
+            reason=str(e.payload.get("reason", ""))[:200],
+            circuit_open="circuit open" in str(e.payload.get("reason", "")),
         )
-        for event_type, payload, created_at in events
-        if event_type == "retry_scheduled"
+        for e in events
+        if e.event_type == "retry_scheduled"
     ]
     failures = [
         FailureOut(
-            at=created_at,
-            step=str(payload.get("step", "")),
-            reason=str(payload.get("reason", ""))[:500],
+            at=e.created_at,
+            step=str(e.payload.get("step", "")),
+            reason=str(e.payload.get("reason", ""))[:500],
         )
-        for event_type, payload, created_at in events
-        if event_type == "step_failed"
+        for e in events
+        if e.event_type == "step_failed"
     ]
 
     finding_rows = db.scalars(select(ReviewFindingRow).where(ReviewFindingRow.run_id == run.id)).all()
@@ -468,18 +379,18 @@ def inspect_run(db: Session, run: Run) -> InspectorOut:
     for row in sorted(finding_rows, key=lambda r: (order.get(r.severity, 3), r.finding_id)):
         by_version.setdefault(row.report_version, []).append(row)
     critic: dict[int, CriticRound] = {}
-    for event_type, payload, created_at in events:
-        if event_type != "review_completed":
+    for e in events:
+        if e.event_type != "review_completed":
             continue
-        version = int(str(payload["report_version"]))
+        version = int(e.payload["report_version"])
         critic.setdefault(  # a re-executed reviewer may log twice; the first event stands
             version,
             CriticRound(
                 report_version=version,
-                review_round=int(str(payload["round"])),
-                outcome=str(payload["outcome"]),
-                next=str(payload["next"]),
-                at=created_at,
+                review_round=int(e.payload["round"]),
+                outcome=str(e.payload["outcome"]),
+                next=str(e.payload["next"]),
+                at=e.created_at,
                 reasons=[
                     CriticReason(
                         severity=r.severity,
@@ -516,38 +427,13 @@ def inspect_run(db: Session, run: Run) -> InspectorOut:
             select(ReportVersion).where(ReportVersion.run_id == run.id).order_by(ReportVersion.version)
         ).all()
     ]
-    ref_texts = list(evidence.values())
-    ev_numbers: dict[str, set[str]] = {}
-    ev_words: dict[str, set[str]] = {}
-    precomputed_overlaps: list[float | None] = [None] * len(drafts)
-    if ref_texts and len(drafts) > 1:
-        from app.services import originality
-
-        proses = [
-            "\n\n".join(claim.text for section in draft.sections for claim in section.claims)
-            for draft in drafts
-        ]
-        precomputed_overlaps = _shared_overlap_pcts(
-            proses, ref_texts, shingle_size=originality.DEFAULT_SHINGLE_SIZE
-        )
     versions = []
-    for draft, overlap_pct in zip(drafts, precomputed_overlaps, strict=True):
+    for draft in drafts:
         severities: dict[str, int] = {}
         for row in by_version.get(draft.report_version, []):
             severities[row.severity] = severities.get(row.severity, 0) + 1
         review = critic.get(draft.report_version)
-        versions.append(
-            version_fidelity(
-                draft,
-                evidence,
-                severities,
-                review.outcome if review else None,
-                ev_numbers=ev_numbers,
-                ev_words=ev_words,
-                precomputed_overlap_pct=overlap_pct,
-                reference_texts=ref_texts,
-            )
-        )
+        versions.append(version_fidelity(draft, evidence, severities, review.outcome if review else None))
     diffs = [
         anchor_diff(
             before,
@@ -576,7 +462,7 @@ def inspect_run(db: Session, run: Run) -> InspectorOut:
         ),
         Budget(
             name="Manual retries",
-            used=sum(1 for event_type, _, _ in events if event_type == "run_retried"),
+            used=sum(1 for e in events if e.event_type == "run_retried"),
             limit=MAX_MANUAL_RETRIES,
             unit="retries",
         ),

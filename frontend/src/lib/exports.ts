@@ -4,143 +4,11 @@ import type { StyleBlock } from "../api/types";
 
 export const INLINE_MARKDOWN = /\*\*([^*]+)\*\*|`([^`]+)`|\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g;
 
-function isRegexWhitespace(code: number, text: string, pos: number): boolean {
-  return (
-    code === 32 ||
-    code === 9 ||
-    code === 10 ||
-    code === 13 ||
-    code === 12 ||
-    code === 11 ||
-    (code >= 160 && /\s/.test(text[pos]!))
-  );
-}
-
-export interface InlineHandlers {
-  onText: (value: string, start: number) => void;
-  onBold: (value: string, start: number) => void;
-  onCode: (value: string, start: number) => void;
-  onLink: (label: string, url: string, start: number) => void;
-}
-
-/** Single-pass O(N) inline Markdown scanner matching INLINE_MARKDOWN semantics exactly without
- *  regex backtracking. Caches next-delimiter indices and failure watermarks so each character is
- *  inspected a bounded number of times even on adversarial 50k+ unclosed inputs. */
-export function scanInlineMarkdown(text: string, handlers: InlineHandlers): void {
-  const n = text.length;
-  let i = 0;
-  let textStart = 0;
-  let boldSkipUntil = 0;
-  let codeSkipUntil = 0;
-  let linkSkipUntil = 0;
-  let cachedCloseBracket = -1;
-  // Half-open interval [noParenStart, noParenEnd) proven to contain neither `)` nor `\s`.
-  let noParenStart = -1;
-  let noParenEnd = -1;
-
-  const flushText = (end: number) => {
-    if (end > textStart) handlers.onText(text.slice(textStart, end), textStart);
-  };
-
-  while (i < n) {
-    const ch = text.charCodeAt(i);
-
-    if (ch === 42 /* * */ && i >= boldSkipUntil && i + 1 < n && text.charCodeAt(i + 1) === 42) {
-      const close = text.indexOf("*", i + 2);
-      if (close === -1) {
-        boldSkipUntil = n;
-      } else if (close > i + 2) {
-        if (close + 1 < n && text.charCodeAt(close + 1) === 42) {
-          flushText(i);
-          handlers.onBold(text.slice(i + 2, close), i);
-          i = close + 2;
-          textStart = i;
-          continue;
-        }
-        // Any ** before `close` hits the same lone `*`, so bold cannot start until after `close`.
-        boldSkipUntil = close + 1;
-      }
-      i += 1;
-      continue;
-    }
-
-    if (ch === 96 /* ` */ && i >= codeSkipUntil) {
-      const close = text.indexOf("`", i + 1);
-      if (close === -1) {
-        codeSkipUntil = n;
-      } else if (close > i + 1) {
-        flushText(i);
-        handlers.onCode(text.slice(i + 1, close), i);
-        i = close + 1;
-        textStart = i;
-        continue;
-      }
-      i += 1;
-      continue;
-    }
-
-    if (ch === 91 /* [ */ && i >= linkSkipUntil) {
-      if (cachedCloseBracket <= i) {
-        cachedCloseBracket = text.indexOf("]", i + 1);
-      }
-      const close = cachedCloseBracket;
-      if (close === -1) {
-        linkSkipUntil = n;
-      } else if (close > i + 1) {
-        if (close + 2 < n && text.charCodeAt(close + 1) === 40 /* ( */) {
-          const urlStart = close + 2;
-          const isHttps = text.startsWith("https://", urlStart);
-          const isHttp = !isHttps && text.startsWith("http://", urlStart);
-          if (isHttps || isHttp) {
-            const minEnd = urlStart + (isHttps ? 8 : 7);
-            if (!(minEnd >= noParenStart && minEnd < noParenEnd)) {
-              let p = minEnd;
-              while (p < n) {
-                const uc = text.charCodeAt(p);
-                if (uc === 41 /* ) */ || isRegexWhitespace(uc, text, p)) break;
-                p += 1;
-              }
-              if (p < n && text.charCodeAt(p) === 41) {
-                if (p > minEnd) {
-                  flushText(i);
-                  handlers.onLink(text.slice(i + 1, close), text.slice(urlStart, p), i);
-                  i = p + 1;
-                  textStart = i;
-                  continue;
-                }
-              } else {
-                // Every position in [minEnd, p) has neither `)` nor `\s`, so any URL starting here
-                // hits the same EOF or whitespace before closing.
-                noParenStart = minEnd;
-                noParenEnd = p;
-                if (p === n) linkSkipUntil = n;
-              }
-            }
-          }
-        }
-        // Any `[` before `close` stops at the same `]`, so skip checking links until after `close`.
-        if (linkSkipUntil < close + 1) linkSkipUntil = close + 1;
-      }
-      i += 1;
-      continue;
-    }
-
-    i += 1;
-  }
-
-  flushText(n);
-}
-
 /** Markdown inline marks removed: **bold** -> bold, `code` -> code, [text](url) -> text (url). */
 export function plainInline(text: string): string {
-  const parts: string[] = [];
-  scanInlineMarkdown(text, {
-    onText: (value) => parts.push(value),
-    onBold: (value) => parts.push(value),
-    onCode: (value) => parts.push(value),
-    onLink: (label, url) => parts.push(`${label} (${url})`),
-  });
-  return parts.length === 1 ? parts[0]! : parts.join("");
+  return text.replace(INLINE_MARKDOWN, (_m, bold?: string, code?: string, label?: string, url?: string) =>
+    bold ?? code ?? `${label} (${url})`,
+  );
 }
 
 function itemMarker(prefix: string): string {
@@ -177,16 +45,17 @@ function run(text: string, props = ""): string {
 
 /** Runs for a line, with **bold** and `code` kept as formatting. */
 function runs(text: string, base = ""): string {
-  const parts: string[] = [];
-  const boldProps = `${base}<w:b/>`;
-  const codeProps = base + MONO;
-  scanInlineMarkdown(text, {
-    onText: (value) => parts.push(run(value, base)),
-    onBold: (value) => parts.push(run(value, boldProps)),
-    onCode: (value) => parts.push(run(value, codeProps)),
-    onLink: (label, url) => parts.push(run(`${label} (${url})`, base)),
-  });
-  return parts.join("");
+  let out = "";
+  let last = 0;
+  for (const m of text.matchAll(INLINE_MARKDOWN)) {
+    if (m.index > last) out += run(text.slice(last, m.index), base);
+    if (m[1] !== undefined) out += run(m[1], `${base}<w:b/>`);
+    else if (m[2] !== undefined) out += run(m[2], base + MONO);
+    else out += run(`${m[3]} (${m[4]})`, base);
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) out += run(text.slice(last), base);
+  return out;
 }
 
 const para = (content: string, props = "") => `<w:p>${props ? `<w:pPr>${props}</w:pPr>` : ""}${content}</w:p>`;

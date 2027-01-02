@@ -3,7 +3,7 @@
 import uuid
 from typing import Any
 
-from sqlalchemy import Computed, ForeignKey, Index, Integer, String, Text, UniqueConstraint, desc
+from sqlalchemy import Computed, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -12,10 +12,7 @@ from app.db.base import Base, CreatedAtMixin, new_id
 
 class Upload(CreatedAtMixin, Base):
     __tablename__ = "uploads"
-    __table_args__ = (
-        UniqueConstraint("workspace_id", "sha256"),
-        Index("ix_uploads_workspace_created", "workspace_id", desc("created_at")),
-    )
+    __table_args__ = (UniqueConstraint("workspace_id", "sha256"),)
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=new_id)
     workspace_id: Mapped[uuid.UUID] = mapped_column(
