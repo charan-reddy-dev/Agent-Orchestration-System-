@@ -16,11 +16,11 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import timedelta
 
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import bindparam, delete, func, insert, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.contracts.run_state import TERMINAL_STATES
-from app.db.models import Brief, ReportExport, Run, RunJob, Upload
+from app.db.models import AuditEvent, Brief, ReportExport, Run, RunJob, Upload
 from app.errors import Conflict
 from app.services.audit import audit
 from app.storage import ObjectStore, get_object_store
@@ -98,45 +98,77 @@ def sweep(sm: sessionmaker[Session], *, run_days: int, upload_days: int, batch: 
     aged by their last update, so a run that is still being looked at is not removed."""
     result = Deletion()
     store = get_object_store()
-    if run_days > 0:
+    if run_days > 0 and batch > 0:
+        keys: list[str] = []
         with sm() as db:
             cutoff = db.scalar(select(func.now() - timedelta(days=run_days)))
-            run_ids = list(
-                db.scalars(
-                    select(Run.id)
-                    .where(Run.state.in_([s.value for s in TERMINAL_STATES]), Run.updated_at < cutoff)
-                    .order_by(Run.updated_at)
-                    .limit(batch)
+            locked_runs = db.execute(
+                select(Run.id, Run.brief_id, Run.workspace_id, Run.state)
+                .where(Run.state.in_([s.value for s in TERMINAL_STATES]), Run.updated_at < cutoff)
+                .order_by(Run.updated_at)
+                .limit(batch)
+                .with_for_update(skip_locked=True)
+            ).all()
+            if locked_runs:
+                run_ids = [run_id for run_id, _, _, _ in locked_runs]
+                brief_ids = [brief_id for _, brief_id, _, _ in locked_runs]
+                thread_ids = [str(run_id) for run_id in run_ids]
+                keys = list(
+                    db.scalars(select(ReportExport.object_key).where(ReportExport.run_id.in_(run_ids)))
                 )
-            )
-        for run_id in run_ids:
-            with sm() as db:
-                run = db.execute(
-                    select(Run).where(Run.id == run_id).with_for_update(skip_locked=True)
-                ).scalar_one_or_none()
-                if run is None:
-                    continue
-                keys = _delete_run_rows(db, run)
-                audit(
-                    db,
-                    "run.retention_delete",
-                    actor_user_id=None,
-                    workspace_id=run.workspace_id,
-                    target=str(run_id),
-                    details={"retention_days": run_days, "state": run.state},
+                for table in CHECKPOINT_TABLES:
+                    stmt = text(f"DELETE FROM lg.{table} WHERE thread_id IN :threads").bindparams(  # noqa: S608
+                        bindparam("threads", expanding=True)
+                    )
+                    db.execute(stmt, {"threads": thread_ids})
+                db.execute(delete(Brief).where(Brief.id.in_(brief_ids)))
+                db.execute(
+                    insert(AuditEvent),
+                    [
+                        {
+                            "action": "run.retention_delete",
+                            "actor_user_id": None,
+                            "workspace_id": workspace_id,
+                            "target": str(run_id),
+                            "details": {"retention_days": run_days, "state": state},
+                        }
+                        for run_id, _, workspace_id, state in locked_runs
+                    ],
                 )
                 db.commit()
+        if locked_runs:
             _remove_objects(store, keys)
-            result.runs += 1
-    if upload_days > 0:
+            result.runs = len(locked_runs)
+    if upload_days > 0 and batch > 0:
+        upload_keys: list[str] = []
         with sm() as db:
             cutoff = db.scalar(select(func.now() - timedelta(days=upload_days)))
-            uploads = list(
-                db.scalars(
-                    select(Upload).where(Upload.created_at < cutoff).order_by(Upload.created_at).limit(batch)
+            locked_uploads = db.execute(
+                select(Upload.id, Upload.workspace_id, Upload.object_key)
+                .where(Upload.created_at < cutoff)
+                .order_by(Upload.created_at)
+                .limit(batch)
+                .with_for_update(skip_locked=True)
+            ).all()
+            if locked_uploads:
+                upload_ids = [upload_id for upload_id, _, _ in locked_uploads]
+                upload_keys = [object_key for _, _, object_key in locked_uploads]
+                db.execute(delete(Upload).where(Upload.id.in_(upload_ids)))
+                db.execute(
+                    insert(AuditEvent),
+                    [
+                        {
+                            "action": "upload.retention_delete",
+                            "actor_user_id": None,
+                            "workspace_id": workspace_id,
+                            "target": str(upload_id),
+                            "details": {},
+                        }
+                        for upload_id, workspace_id, _ in locked_uploads
+                    ],
                 )
-            )
-            for upload in uploads:
-                delete_upload(db, store, upload, actor_user_id=None)
-                result.uploads += 1
+                db.commit()
+        if locked_uploads:
+            _remove_objects(store, upload_keys)
+            result.uploads = len(locked_uploads)
     return result
