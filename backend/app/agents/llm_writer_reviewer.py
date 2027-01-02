@@ -153,24 +153,16 @@ class LlmReviewer:
     ) -> AgentCall[ReviewerOutput]:
         by_id = {e.evidence_id: e for e in evidence}
         claim_ids = set(draft.claim_ids())
-        catalog_items: dict[str, EvidenceView] = {}
         blocks = []
         for section in draft.sections:
             for claim in section.claims:
                 cited = [e for e in claim.evidence_ids if e in by_id]
-                for eid in cited:
-                    catalog_items.setdefault(eid, by_id[eid])
-                cite_list = ", ".join(cited) if cited else "(no passages cited)"
+                refs, titles = _refs([by_id[e] for e in cited])
+                passages = format_passages(refs, titles) if refs else "(no passages cited)"
                 blocks.append(
                     f"[{claim.claim_id}] ({claim.kind}, section {section.section_id}) "
-                    f"{claim.text}\nCites: {cite_list}"
+                    f"{claim.text}\n{passages}"
                 )
-        if catalog_items:
-            refs, titles = _refs(list(catalog_items.values()))
-            catalog = format_passages(refs, titles)
-        else:
-            catalog = "(no passages cited)"
-        claims_block = f"Passages:\n{catalog}\n\nClaims:\n" + "\n\n".join(blocks)
 
         def server_checks(review: ReviewerOutput) -> None:
             for finding in review.findings:
@@ -190,7 +182,7 @@ class LlmReviewer:
                 questions="\n".join(f"- {q}" for q in brief.research_questions),
                 review_round=review_round,
                 report_version=draft.report_version,
-                claims=claims_block,
+                claims="\n\n".join(blocks),
                 schema=schema_for(ReviewerOutput),
             ),
             max_output_tokens=self.max_output_tokens,

@@ -428,24 +428,15 @@ def workspace_usage(
         .group_by(BudgetReservation.step, BudgetReservation.kind)
         .order_by(BudgetReservation.step, BudgetReservation.kind)
     ).all()
-    sum_spend = func.coalesce(func.sum(spend), 0)
-    top_runs_subq = (
-        select(
-            BudgetReservation.run_id.label("run_id"),
-            sum_spend.label("committed"),
-        )
-        .where(*scope)
-        .group_by(BudgetReservation.run_id)
-        .order_by(sum_spend.desc(), BudgetReservation.run_id.desc())
-        .limit(10)
-        .subquery()
-    )
+    run_spend = func.coalesce(func.sum(spend), 0).label("committed")
     top = db.execute(
-        select(Run.id, Brief.body, Run.state, Run.created_at, top_runs_subq.c.committed)
-        .join(top_runs_subq, top_runs_subq.c.run_id == Run.id)
+        select(Run.id, Brief.body, Run.state, Run.created_at, run_spend)
         .join(Brief, Brief.id == Run.brief_id)
-        .where(Run.workspace_id == workspace_id)
-        .order_by(top_runs_subq.c.committed.desc(), Run.created_at.desc())
+        .join(BudgetReservation, BudgetReservation.run_id == Run.id)
+        .where(Run.workspace_id == workspace_id, *scope)
+        .group_by(Run.id, Brief.body, Run.state, Run.created_at)
+        .order_by(run_spend.desc())
+        .limit(10)
     ).all()
     return WorkspaceUsageOut(
         days=days,

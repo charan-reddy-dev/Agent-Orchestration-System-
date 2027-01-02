@@ -1,3 +1,6 @@
+import { createAuthClient } from "@neon/auth";
+import { BetterAuthReactAdapter } from "@neon/auth/react/adapters";
+
 import { api } from "../api/client";
 
 export interface NeonAuthConfig {
@@ -18,66 +21,25 @@ export interface NeonUserSummary {
   emailVerified?: boolean;
 }
 
-interface BetterAuthResponse<T> {
-  data: T | null;
-  error: { message?: string; code?: string } | null;
-  jwt: string | null;
+function createClient(baseUrl: string) {
+  return createAuthClient(baseUrl, { adapter: BetterAuthReactAdapter() });
 }
 
-function normalizeBaseUrl(baseUrl: string): string {
-  return baseUrl.replace(/\/+$/, "");
-}
+export type NeonAuthClient = ReturnType<typeof createClient>;
 
-function extractErrorMessage(body: unknown, status: number, statusText: string, fallback: string): string {
-  if (body && typeof body === "object") {
-    const rec = body as { message?: unknown; error?: unknown };
-    if (typeof rec.message === "string" && rec.message) return rec.message;
-    if (rec.error && typeof rec.error === "object") {
-      const nested = (rec.error as { message?: unknown }).message;
-      if (typeof nested === "string" && nested) return nested;
-    }
-    if (typeof rec.error === "string" && rec.error) return rec.error;
+let cached: { baseUrl: string; client: NeonAuthClient } | null = null;
+
+export function getNeonAuthClient(baseUrl: string): NeonAuthClient {
+  const normalized = baseUrl.replace(/\/+$/, "");
+  if (!cached || cached.baseUrl !== normalized) {
+    cached = { baseUrl: normalized, client: createClient(normalized) };
   }
-  return status > 0 ? `HTTP ${status} ${statusText}`.trim() || fallback : fallback;
+  return cached.client;
 }
 
-async function betterAuthFetch<T>(
-  baseUrl: string,
-  path: string,
-  options: { method: "GET" | "POST"; body?: Record<string, unknown>; fallbackError: string },
-): Promise<BetterAuthResponse<T>> {
-  const headers: Record<string, string> = { Accept: "application/json" };
-  let serializedBody: string | undefined;
-  if (options.method === "POST") {
-    headers["Content-Type"] = "application/json";
-    serializedBody = JSON.stringify(options.body ?? {});
-  }
-  const response = await fetch(`${normalizeBaseUrl(baseUrl)}${path}`, {
-    method: options.method,
-    headers,
-    credentials: "include",
-    ...(serializedBody !== undefined ? { body: serializedBody } : {}),
-  });
-  const jwt = response.headers?.get("set-auth-jwt") ?? null;
-  const payload = (await response.json().catch(() => null)) as unknown;
-  if (!response.ok) {
-    return {
-      data: null,
-      error: {
-        message: extractErrorMessage(payload, response.status, response.statusText, options.fallbackError),
-        code:
-          payload && typeof payload === "object" && typeof (payload as { code?: unknown }).code === "string"
-            ? ((payload as { code: string }).code)
-            : undefined,
-      },
-      jwt,
-    };
-  }
-  return { data: payload as T | null, error: null, jwt };
+export function resetNeonAuthClientCache(): void {
+  cached = null;
 }
-
-/** Retained as a no-op for callers/tests; direct fetch holds no client cache. */
-export function resetNeonAuthClientCache(): void {}
 
 export async function fetchNeonAuthConfig(): Promise<NeonAuthConfig> {
   try {
@@ -91,7 +53,7 @@ export async function fetchNeonAuthConfig(): Promise<NeonAuthConfig> {
   }
   const envUrl = import.meta.env.VITE_NEON_AUTH_URL?.trim();
   return envUrl
-    ? { enabled: true, base_url: normalizeBaseUrl(envUrl) }
+    ? { enabled: true, base_url: envUrl.replace(/\/+$/, "") }
     : { enabled: false, base_url: null };
 }
 
@@ -104,8 +66,6 @@ async function exchangeNeonJwt(token: string): Promise<NeonExchangeResult> {
   });
 }
 
-/** Direct Better Auth HTTP calls matching @neon/auth's 5 endpoints (sign-up/email, sign-in/email,
- *  get-session, token, sign-out) without pulling the 159 kB SDK bundle. */
 export async function authenticateWithNeonEmail(params: {
   baseUrl: string;
   mode: "signup" | "signin";
@@ -113,56 +73,47 @@ export async function authenticateWithNeonEmail(params: {
   password: string;
   name?: string;
 }): Promise<{ user: NeonUserSummary | null; exchange: NeonExchangeResult }> {
+  const client = getNeonAuthClient(params.baseUrl);
   const email = params.email.trim();
   const displayName = (params.name ?? "").trim() || email.split("@")[0] || "User";
-  const fallback =
-    params.mode === "signup" ? "Could not create your account." : "Invalid email or password.";
 
-  let authResult: BetterAuthResponse<{ user?: unknown; token?: string | null }>;
+  let authResult: { data?: { user?: unknown } | null; error?: { message?: string } | null };
   try {
     authResult =
       params.mode === "signup"
-        ? await betterAuthFetch(params.baseUrl, "/sign-up/email", {
-            method: "POST",
-            body: { email, password: params.password, name: displayName },
-            fallbackError: fallback,
-          })
-        : await betterAuthFetch(params.baseUrl, "/sign-in/email", {
-            method: "POST",
-            body: { email, password: params.password },
-            fallbackError: fallback,
-          });
+        ? await client.signUp.email({ email, password: params.password, name: displayName })
+        : await client.signIn.email({ email, password: params.password });
   } catch (err) {
-    throw new Error(err instanceof Error ? err.message : fallback);
+    throw new Error(
+      err instanceof Error
+        ? err.message
+        : params.mode === "signup"
+          ? "Could not create your account."
+          : "Invalid email or password.",
+    );
   }
 
-  if (authResult.error) {
-    throw new Error(authResult.error.message || fallback);
+  if (authResult?.error) {
+    throw new Error(
+      authResult.error.message ||
+        (params.mode === "signup" ? "Could not create your account." : "Invalid email or password."),
+    );
   }
 
-  const sessionRes = await betterAuthFetch<{ session?: unknown; user?: unknown }>(
-    params.baseUrl,
-    "/get-session",
-    { method: "GET", fallbackError: "Could not read your session." },
-  ).catch(() => null);
-
-  let tokenRes: BetterAuthResponse<{ token?: string }>;
+  const sessionRes = await client.getSession().catch(() => null);
+  let tokenRes: { data?: { token?: string } | null; error?: { message?: string } | null };
   try {
-    tokenRes = await betterAuthFetch(params.baseUrl, "/token", {
-      method: "GET",
-      fallbackError: "Could not obtain a session token from Neon Auth.",
-    });
+    tokenRes = await client.token();
   } catch (err) {
     throw new Error(
       err instanceof Error ? err.message : "Could not obtain a session token from Neon Auth.",
     );
   }
-  const token = tokenRes.data?.token ?? tokenRes.jwt ?? null;
-  if (tokenRes.error || !token) {
-    throw new Error(tokenRes.error?.message || "Could not obtain a session token from Neon Auth.");
+  if (tokenRes?.error || !tokenRes?.data?.token) {
+    throw new Error(tokenRes?.error?.message || "Could not obtain a session token from Neon Auth.");
   }
 
-  const exchange = await exchangeNeonJwt(token);
+  const exchange = await exchangeNeonJwt(tokenRes.data.token);
   const user = (sessionRes?.data?.user ?? authResult.data?.user ?? null) as NeonUserSummary | null;
   return { user, exchange };
 }
@@ -170,11 +121,7 @@ export async function authenticateWithNeonEmail(params: {
 export async function signOutNeonAuth(baseUrl: string | null | undefined): Promise<void> {
   if (!baseUrl) return;
   try {
-    await betterAuthFetch(baseUrl, "/sign-out", {
-      method: "POST",
-      body: {},
-      fallbackError: "Could not sign out from Neon Auth.",
-    });
+    await getNeonAuthClient(baseUrl).signOut();
   } catch {
     // Clearing the first-party AOS cookie still signs the user out even if Neon Auth is unreachable.
   }

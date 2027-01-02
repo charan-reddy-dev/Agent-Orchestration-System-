@@ -105,11 +105,7 @@ def load_evidence(ctx: RunContext) -> list[EvidenceView]:
     with ctx.sm() as session:
         rows = session.execute(
             select(
-                EvidencePassage.evidence_id,
-                EvidencePassage.source_id,
-                EvidencePassage.task_id,
-                EvidencePassage.locator,
-                EvidencePassage.text,
+                EvidencePassage,
                 Source.title,
                 Source.url,
                 Source.published_on,
@@ -124,11 +120,11 @@ def load_evidence(ctx: RunContext) -> list[EvidenceView]:
         ).all()
     rows = sorted(
         rows,
-        key=lambda r: (r[2], r[8] != "upload", r[9], r[1], _natural(r[3])),
+        key=lambda r: (r[0].task_id, r[4] != "upload", r[5], r[0].source_id, _natural(r[0].locator)),
     )
     return [
-        EvidenceView(evidence_id, source_id, task_id, title, url, published, text, kind)
-        for evidence_id, source_id, task_id, _locator, text, title, url, published, kind, _retrieved in rows
+        EvidenceView(e.evidence_id, e.source_id, e.task_id, title, url, published, e.text, kind)
+        for e, title, url, published, kind, _ in rows
     ]
 
 
@@ -592,19 +588,12 @@ def _run_research_task(ctx: RunContext, task: PlanTask, stop: threading.Event | 
         raise StepFailed(
             "research", f"researcher answered task {output.task_id!r}, expected {task.task_id!r}"
         )
-    cited_ids = set(output.evidence_ids)
-    if cited_ids:
-        with ctx.sm() as session:
-            known = set(
-                session.scalars(
-                    select(EvidencePassage.evidence_id).where(
-                        EvidencePassage.run_id == ctx.run_id,
-                        EvidencePassage.evidence_id.in_(cited_ids),
-                    )
-                )
-            )
-        if unknown := sorted(cited_ids - known):
-            raise StepFailed("research", f"researcher cited {len(unknown)} evidence id(s) it did not collect")
+    with ctx.sm() as session:
+        known = set(
+            session.scalars(select(EvidencePassage.evidence_id).where(EvidencePassage.run_id == ctx.run_id))
+        )
+    if unknown := sorted(set(output.evidence_ids) - known):
+        raise StepFailed("research", f"researcher cited {len(unknown)} evidence id(s) it did not collect")
     _record_task(
         ctx,
         task,

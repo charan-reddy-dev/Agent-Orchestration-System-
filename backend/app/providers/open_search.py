@@ -12,23 +12,17 @@ documentation pages is offered first for well-known engineering topics. Those pa
 fetched live through the safe fetcher like any other result, so their text is the vendor's own.
 """
 
-import http.cookiejar
 import logging
 import re
-import ssl
 import threading
 import time
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
-from functools import lru_cache
-from typing import Any
 from urllib.parse import quote, urlsplit
 
 import httpx
 
 from app.providers.search import SearchHit, SearchResponse
-from app.tools.fetcher import shared_ssl_context
 
 log = logging.getLogger("aos.search")
 
@@ -171,29 +165,13 @@ def _domain_allowed(domain: str, allowed: list[str], blocked: list[str]) -> bool
     return not allowed or any(matches(a) for a in allowed)
 
 
-@lru_cache(maxsize=4)
-def _shared_client(ssl_context: ssl.SSLContext) -> httpx.Client:
-    jar = http.cookiejar.CookieJar(policy=http.cookiejar.DefaultCookiePolicy(allowed_domains=[]))
-    return httpx.Client(
-        verify=ssl_context,
-        cookies=jar,
-        headers={"User-Agent": USER_AGENT},
-        follow_redirects=True,
-    )
-
-
 class OpenWebSearch:
     name = "open-web"
 
     def __init__(self, *, client: httpx.Client | None = None, timeout_seconds: float = 6.0) -> None:
-        self._timeout = timeout_seconds
-        self._pass_timeout = client is None
-        self._client = client if client is not None else _shared_client(shared_ssl_context())
-
-    def _get(self, url: str, *, params: dict[str, Any]) -> httpx.Response:
-        if self._pass_timeout:
-            return self._client.get(url, params=params, timeout=self._timeout)
-        return self._client.get(url, params=params)
+        self._client = client or httpx.Client(
+            timeout=timeout_seconds, headers={"User-Agent": USER_AGENT}, follow_redirects=True
+        )
 
     def search(
         self,
@@ -235,26 +213,9 @@ class OpenWebSearch:
                     hits.append(found[rank])
         return SearchResponse(hits, credits=0.0)
 
-    def _fetch_wikipedia_title(self, title: str) -> list[dict[str, Any]]:
-        page = self._get(
-            WIKIPEDIA_API,
-            params={
-                "action": "query",
-                "prop": "extracts|revisions",
-                "rvprop": "timestamp",
-                "explaintext": 1,
-                "redirects": 1,
-                "titles": title,
-                "format": "json",
-            },
-        )
-        page.raise_for_status()
-        pages: dict[str, Any] = page.json().get("query", {}).get("pages", {})
-        return list(pages.values())
-
     def _wikipedia(self, query: str, limit: int) -> list[SearchHit]:
         terms = " ".join(strong_keywords(query) or keywords(query)) or query
-        found = self._get(
+        found = self._client.get(
             WIKIPEDIA_API,
             params={
                 "action": "query",
@@ -265,20 +226,23 @@ class OpenWebSearch:
             },
         )
         found.raise_for_status()
-        titles = [str(item["title"]) for item in found.json().get("query", {}).get("search", [])]
-        if not titles:
-            return []
-        # MediaWiki TextExtracts caps exlimit=1 for full-article explaintext extracts (without exintro),
-        # so fetch up to 3 single-title extracts concurrently to preserve full article content and turn
-        # sequential RTTs into one parallel wave.
-        if len(titles) == 1:
-            page_batches = [self._fetch_wikipedia_title(titles[0])]
-        else:
-            with ThreadPoolExecutor(max_workers=len(titles)) as pool:
-                page_batches = list(pool.map(self._fetch_wikipedia_title, titles))
         hits = []
-        for batch in page_batches:
-            for data in batch:
+        for item in found.json().get("query", {}).get("search", []):
+            title = str(item["title"])
+            page = self._client.get(
+                WIKIPEDIA_API,
+                params={
+                    "action": "query",
+                    "prop": "extracts|revisions",
+                    "rvprop": "timestamp",
+                    "explaintext": 1,
+                    "redirects": 1,
+                    "titles": title,
+                    "format": "json",
+                },
+            )
+            page.raise_for_status()
+            for data in page.json().get("query", {}).get("pages", {}).values():
                 text = _clean_wikipedia(str(data.get("extract") or ""))
                 if len(text) < 200:
                     continue
@@ -300,7 +264,7 @@ class OpenWebSearch:
             return []
         search = " AND ".join(f"all:{w}" for w in words[:3])
         _arxiv_turn()
-        response = self._get(
+        response = self._client.get(
             ARXIV_API, params={"search_query": search, "max_results": min(limit, 3), "sortBy": "relevance"}
         )
         response.raise_for_status()
@@ -329,19 +293,17 @@ def _host(url: str | None) -> str:
 
 
 _ARXIV_LOCK = threading.Lock()
-_ARXIV_LAST = [float("-inf")]
+_ARXIV_LAST = [0.0]
 ARXIV_INTERVAL_SECONDS = 3.0  # arXiv API terms: no more than one request every three seconds
 
 
 def _arxiv_turn() -> None:
-    """Space arXiv requests across parallel research tasks without sleeping under the lock."""
+    """Space arXiv requests across parallel research tasks."""
     with _ARXIV_LOCK:
-        now = time.monotonic()
-        scheduled = max(now, _ARXIV_LAST[0] + ARXIV_INTERVAL_SECONDS)
-        _ARXIV_LAST[0] = scheduled
-    wait = scheduled - time.monotonic()
-    if wait > 0:
-        time.sleep(wait)
+        wait = _ARXIV_LAST[0] + ARXIV_INTERVAL_SECONDS - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        _ARXIV_LAST[0] = time.monotonic()
 
 
 def _clean_wikipedia(text: str) -> str:

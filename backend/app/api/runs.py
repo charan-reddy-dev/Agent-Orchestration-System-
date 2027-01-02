@@ -1,5 +1,6 @@
 """Runs API: create (idempotent), list, inspect, timeline, live events (SSE), decisions."""
 
+import json
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -45,7 +46,7 @@ from app.db.models import Brief as BriefRow
 from app.db.session import get_sessionmaker
 from app.errors import NotFound
 from app.policy.permissions import Action
-from app.services.events import broadcaster, format_sse_frame
+from app.services.events import broadcaster
 from app.services.exports import export_report
 from app.services.inspector import InspectorOut, inspect_run
 from app.services.personal import is_sample
@@ -226,7 +227,7 @@ def list_runs(
         .join(BriefRow, BriefRow.id == Run.brief_id)
         .join(User, User.id == Run.created_by)
         .where(Run.workspace_id == workspace_id)
-        .order_by(Run.created_at.desc(), Run.id.desc())
+        .order_by(Run.created_at.desc())
         .limit(limit)
     )
     if before is not None:
@@ -379,18 +380,13 @@ def delete_run_route(
 
 @router.get("/reports/{report_id}/versions/{version}", response_model=ArtifactOut)
 def get_report_version(
-    report_id: uuid.UUID,
-    version: int,
-    principal: CurrentPrincipal,
-    db: DbSession,
-    response: Response,
+    report_id: uuid.UUID, version: int, principal: CurrentPrincipal, db: DbSession
 ) -> ArtifactOut:
     """A run has exactly one report; its id is the run id."""
     get_run(db, principal, report_id, Action.RUN_READ)
     artifact = _artifact(db.get(ReportVersion, (report_id, version)))
     if artifact is None:
         raise NotFound("Report version not found")
-    response.headers["Cache-Control"] = "private, max-age=31536000, immutable"
     return artifact
 
 
@@ -553,19 +549,7 @@ def list_evidence(
     passages by full-text relevance within this run only."""
     get_run(db, principal, run_id, Action.RUN_READ)
     query = (
-        select(
-            EvidencePassage.evidence_id,
-            EvidencePassage.task_id,
-            EvidencePassage.locator,
-            EvidencePassage.text,
-            EvidencePassage.text_sha256,
-            Source.source_id,
-            Source.title,
-            Source.url,
-            Source.kind,
-            Source.published_on,
-            Source.retrieved_at,
-        )
+        select(EvidencePassage, Source)
         .join(
             Source,
             (Source.run_id == EvidencePassage.run_id) & (Source.source_id == EvidencePassage.source_id),
@@ -581,21 +565,19 @@ def list_evidence(
         query = query.order_by(EvidencePassage.task_id, EvidencePassage.evidence_id)
     return [
         EvidenceOut(
-            evidence_id=eid,
-            task_id=tid,
-            locator=locator,
-            text=body,
-            text_sha256=sha,
-            source_id=sid,
-            source_title=title,
-            source_url=url,
-            source_kind=kind,
-            published_on=published_on,
-            retrieved_at=retrieved_at,
+            evidence_id=e.evidence_id,
+            task_id=e.task_id,
+            locator=e.locator,
+            text=e.text,
+            text_sha256=e.text_sha256,
+            source_id=s.source_id,
+            source_title=s.title,
+            source_url=s.url,
+            source_kind=s.kind,
+            published_on=s.published_on,
+            retrieved_at=s.retrieved_at,
         )
-        for eid, tid, locator, body, sha, sid, title, url, kind, published_on, retrieved_at in db.execute(
-            query
-        ).all()
+        for e, s in db.execute(query).all()
     ]
 
 
@@ -771,37 +753,20 @@ async def stream_events(
     after: Annotated[int, Query(ge=0)] = 0,
     last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
 ) -> StreamingResponse:
-    """FR-10: server-sent events with replay and shared per-run fan-out hub. Reconnecting with
-    Last-Event-ID (sent automatically by EventSource) resumes after the last delivered event,
-    so committed events are never lost. Access is verified on subscribe and re-checked
-    periodically."""
+    """FR-10: server-sent events with replay. Reconnecting with Last-Event-ID (sent
+    automatically by EventSource) resumes after the last delivered event, so committed events
+    are never lost. Access is re-checked on every poll."""
     cursor = int(last_event_id) if last_event_id and last_event_id.isdigit() else after
-    auth_ttl = min(settings.sse_poll_seconds, 1.0)
 
-    def _fetch_frames_from_db(position: int) -> tuple[list[tuple[int, str]], bool]:
+    def poll(position: int) -> tuple[list[EventOut], bool]:
         with get_sessionmaker()() as db:
-            state = db.scalar(select(Run.state).where(Run.id == run_id))
-            if state is None:
-                return [], True
-            rows = _events_after(db, run_id, position, 200)
-            frames = [
-                (event.id, format_sse_frame(event.id, event.event_type, event.payload, event.created_at))
-                for event in rows
-            ]
-            return frames, RunState(state) in TERMINAL_STATES
-
-    def check_auth() -> None:
-        with get_sessionmaker()() as db:
-            get_run(db, principal, run_id, Action.RUN_READ)
-
-    def poll(position: int, *, verify_auth: bool) -> tuple[list[tuple[int, str]], bool]:
-        if verify_auth:
-            check_auth()
-        return broadcaster.fetch_frames(run_id, position, _fetch_frames_from_db, limit=200)
+            run, _ = get_run(db, principal, run_id, Action.RUN_READ)
+            events = [_event_out(e) for e in _events_after(db, run_id, position, 200)]
+            return events, RunState(run.state) in TERMINAL_STATES
 
     sub = broadcaster.subscribe(run_id)
     try:
-        initial_events, initial_terminal = await run_in_threadpool(poll, cursor, verify_auth=True)
+        initial_events, initial_terminal = await run_in_threadpool(poll, cursor)
     except BaseException:
         broadcaster.unsubscribe(sub)
         raise
@@ -811,7 +776,6 @@ async def stream_events(
             position = cursor
             events, terminal = initial_events, initial_terminal
             last_activity = time.monotonic()
-            last_auth_check = last_activity
             keepalive_seconds = max(15.0, settings.sse_poll_seconds)
             if not terminal:
                 broadcaster.ensure_listener(settings)
@@ -820,19 +784,16 @@ async def stream_events(
             while not await request.is_disconnected():
                 if not first_batch:
                     sub.event.clear()
-                    now = time.monotonic()
-                    need_auth = (now - last_auth_check) >= auth_ttl
                     try:
-                        events, terminal = await run_in_threadpool(poll, position, verify_auth=need_auth)
+                        events, terminal = await run_in_threadpool(poll, position)
                     except NotFound:
                         yield 'event: end\ndata: {"reason": "access revoked"}\n\n'
                         return
-                    if need_auth:
-                        last_auth_check = now
                 first_batch = False
-                for event_id, frame in events:
-                    position = event_id
-                    yield frame
+                for event in events:
+                    position = event.id
+                    data = json.dumps(event.model_dump(mode="json"))
+                    yield f"id: {event.id}\nevent: run_event\ndata: {data}\n\n"
                 if events:
                     last_activity = time.monotonic()
                 if terminal and len(events) < 200:

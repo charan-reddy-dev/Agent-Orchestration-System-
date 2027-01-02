@@ -7,8 +7,7 @@ Workspace-scoped access returns 404 (not 403) to non-members so resource IDs do 
 
 import secrets
 import uuid
-from collections.abc import AsyncIterator, Callable
-from contextvars import ContextVar
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Annotated
@@ -27,25 +26,7 @@ from app.policy.permissions import Action, is_allowed
 UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 CSRF_HEADER = "x-csrf-token"
 
-_request_session: ContextVar[Session | None] = ContextVar("aos_request_session", default=None)
-
-
-def current_request_session() -> Session | None:
-    """Return the active HTTP request's DB session, if one is bound to this context."""
-    return _request_session.get()
-
-
-async def get_request_db(db: Annotated[Session, Depends(get_db)]) -> AsyncIterator[Session]:
-    """Expose the request's single DB session via ContextVar so helpers (e.g. rate limiting)
-    reuse it instead of checking out a second pooled connection and deadlocking small pools."""
-    token = _request_session.set(db)
-    try:
-        yield db
-    finally:
-        _request_session.reset(token)
-
-
-DbSession = Annotated[Session, Depends(get_request_db)]
+DbSession = Annotated[Session, Depends(get_db)]
 AppSettings = Annotated[Settings, Depends(get_settings)]
 
 

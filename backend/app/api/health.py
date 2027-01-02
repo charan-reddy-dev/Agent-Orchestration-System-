@@ -4,7 +4,7 @@ import threading
 import time
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Header, Query, Request, Response
+from fastapi import APIRouter, Header, Query, Request
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -60,18 +60,16 @@ def health() -> HealthResponse:
 
 
 @router.get("/healthz", response_model=LivenessResponse)
-def healthz(response: Response) -> LivenessResponse:
+def healthz() -> LivenessResponse:
     """Liveness: the process is serving requests. Checks no dependencies. Names the release and
     commit, which the UI footer shows, so a demo shows exactly what is running."""
-    response.headers["Cache-Control"] = "public, max-age=300"
     return LivenessResponse(status="ok", version=__version__, commit=build_commit())
 
 
 @router.get("/version", response_model=VersionResponse)
-def version(response: Response) -> VersionResponse:
+def version() -> VersionResponse:
     """Which build is serving, for deploy and rollback checks (scripts/smoke_prod.py). No
     database access, no secrets."""
-    response.headers["Cache-Control"] = "public, max-age=300"
     return VersionResponse(
         version=__version__,
         commit=build_commit(),

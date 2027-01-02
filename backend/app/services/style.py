@@ -627,26 +627,11 @@ def stock_phrases(text: str, *, already_split: bool = False) -> list[str]:
             hits.append("as … delve into opener")
         if _NOT_ONLY_INVERTED.match(sentence):
             hits.append("not only … but (inverted)")
-    merged: list[tuple[int, int]] = []
-    if covered:
-        covered.sort()
-        cur_start, cur_end = covered[0]
-        for start, end in covered[1:]:
-            if start <= cur_end:
-                if end > cur_end:
-                    cur_end = end
-            else:
-                merged.append((cur_start, cur_end))
-                cur_start, cur_end = start, end
-        merged.append((cur_start, cur_end))
-    cov_idx = 0
-    cov_len = len(merged)
-    for m in _PHRASE_PATTERN.finditer(text):
-        pos = m.start()
-        while cov_idx < cov_len and merged[cov_idx][1] <= pos:
-            cov_idx += 1
-        if cov_idx == cov_len or pos < merged[cov_idx][0]:
-            hits.append(m.group(1).lower())
+    hits += [
+        m.group(1).lower()
+        for m in _PHRASE_PATTERN.finditer(text)
+        if not any(start <= m.start() < end for start, end in covered)
+    ]
     hits += ["not only … but also"] * len(_NOT_ONLY.findall(text))
     return hits
 

@@ -874,15 +874,6 @@ function markPassage(text: string, anchors: Set<string>) {
   return parts;
 }
 
-const TimelineRow = memo(function TimelineRow({ event }: { event: RunEvent }) {
-  return (
-    <li className={`event event-${event.type}`}>
-      <time dateTime={event.created_at}>{formatTime(event.created_at)}</time>
-      <span>{describeEvent(event)}</span>
-    </li>
-  );
-});
-
 const Timeline = memo(function Timeline({
   events,
   status,
@@ -917,7 +908,10 @@ const Timeline = memo(function Timeline({
       ) : (
         <ol className="timeline" aria-live="polite">
           {events.map((event) => (
-            <TimelineRow key={event.id} event={event} />
+            <li key={event.id} className={`event event-${event.type}`}>
+              <time dateTime={event.created_at}>{formatTime(event.created_at)}</time>
+              <span>{describeEvent(event)}</span>
+            </li>
           ))}
         </ol>
       )}

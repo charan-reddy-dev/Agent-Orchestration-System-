@@ -63,41 +63,6 @@ class IngestResult:
     created: bool
 
 
-def validate_upload(data: bytes, filename: str | None, max_bytes: int) -> tuple[str, str, str]:
-    """Validate upload bytes in memory without holding a database connection."""
-    if len(data) > max_bytes:
-        raise PayloadTooLarge(f"Uploads are limited to {max_bytes // 1_000_000} MB")
-    if not data:
-        raise UnreadableDocument("The file is empty")
-    name = safe_filename(filename)
-    media_type = sniff(data, name)
-    digest = hashlib.sha256(data).hexdigest()
-    return name, media_type, digest
-
-
-def extract_upload_document(data: bytes, media_type: str) -> ExtractedDocument:
-    """CPU-bound document extraction, intended to run with no DB connection checked out."""
-    return extract_pdf(data) if media_type == "application/pdf" else extract_plain(data.decode("utf-8"))
-
-
-def record_rejected_upload(
-    db: Session,
-    principal: Principal,
-    workspace_id: uuid.UUID,
-    *,
-    reason: str,
-    digest: str,
-) -> None:
-    audit(
-        db,
-        "upload.rejected",
-        actor_user_id=principal.user_id,
-        workspace_id=workspace_id,
-        details={"reason": reason, "sha256": digest},
-    )
-    db.commit()
-
-
 def ingest_upload(
     db: Session,
     store: ObjectStore,
@@ -107,9 +72,14 @@ def ingest_upload(
     filename: str | None,
     data: bytes,
     max_bytes: int,
-    extracted: ExtractedDocument | None = None,
 ) -> IngestResult:
-    name, media_type, digest = validate_upload(data, filename, max_bytes)
+    if len(data) > max_bytes:
+        raise PayloadTooLarge(f"Uploads are limited to {max_bytes // 1_000_000} MB")
+    if not data:
+        raise UnreadableDocument("The file is empty")
+    name = safe_filename(filename)
+    media_type = sniff(data, name)
+    digest = hashlib.sha256(data).hexdigest()
 
     existing = db.scalar(select(Upload).where(Upload.workspace_id == workspace_id, Upload.sha256 == digest))
     if existing is not None:
@@ -120,14 +90,20 @@ def ingest_upload(
             log.warning("restored a missing stored original", extra={"upload_id": str(existing.id)})
         return IngestResult(existing, created=False)
 
-    if extracted is None:
-        try:
-            document: ExtractedDocument = extract_upload_document(data, media_type)
-        except ExtractionError as exc:
-            record_rejected_upload(db, principal, workspace_id, reason=exc.reason, digest=digest)
-            raise UnreadableDocument(f"Document rejected: {exc.reason.replace('_', ' ')}") from exc
-    else:
-        document = extracted
+    try:
+        document: ExtractedDocument = (
+            extract_pdf(data) if media_type == "application/pdf" else extract_plain(data.decode("utf-8"))
+        )
+    except ExtractionError as exc:
+        audit(
+            db,
+            "upload.rejected",
+            actor_user_id=principal.user_id,
+            workspace_id=workspace_id,
+            details={"reason": exc.reason, "sha256": digest},
+        )
+        db.commit()
+        raise UnreadableDocument(f"Document rejected: {exc.reason.replace('_', ' ')}") from exc
 
     upload = Upload(
         workspace_id=workspace_id,
@@ -143,21 +119,20 @@ def ingest_upload(
     )
     db.add(upload)
     db.flush()
-    chunk_rows: list[dict[str, object]] = []
+    index = 0
     for segment in document.segments:
         for number, passage in enumerate(split_passages(segment.text, limit=None), 1):
             locator = f"{segment.locator}, passage {number}" if segment.locator else f"passage {number}"
-            chunk_rows.append(
-                {
-                    "upload_id": upload.id,
-                    "chunk_index": len(chunk_rows),
-                    "workspace_id": workspace_id,
-                    "locator": locator,
-                    "text": passage,
-                }
+            db.add(
+                UploadChunk(
+                    upload_id=upload.id,
+                    chunk_index=index,
+                    workspace_id=workspace_id,
+                    locator=locator,
+                    text=passage,
+                )
             )
-    if chunk_rows:
-        db.execute(insert(UploadChunk), chunk_rows)
+            index += 1
     store.put(upload.object_key, data)
     audit(
         db,
@@ -165,7 +140,7 @@ def ingest_upload(
         actor_user_id=principal.user_id,
         workspace_id=workspace_id,
         target=str(upload.id),
-        details={"bytes": len(data), "chunks": len(chunk_rows)},
+        details={"bytes": len(data), "chunks": index},
     )
     db.commit()
     return IngestResult(upload, created=True)
@@ -199,23 +174,15 @@ def search_chunks(
     tsquery = func.websearch_to_tsquery(text("'english'"), query)
     rank = func.ts_rank_cd(UploadChunk.tsv, tsquery)
     rows = db.execute(
-        select(
-            UploadChunk.upload_id,
-            UploadChunk.chunk_index,
-            Upload.filename,
-            Upload.title,
-            UploadChunk.locator,
-            UploadChunk.text,
-            rank.label("rank"),
-        )
+        select(UploadChunk, Upload.filename, Upload.title, rank.label("rank"))
         .join(Upload, Upload.id == UploadChunk.upload_id)
         .where(UploadChunk.workspace_id == workspace_id, UploadChunk.tsv.op("@@")(tsquery))
         .order_by(rank.desc(), UploadChunk.upload_id, UploadChunk.chunk_index)
         .limit(limit)
     ).all()
     return [
-        ChunkHit(upload_id, chunk_index, filename, title, locator, text_, float(r))
-        for upload_id, chunk_index, filename, title, locator, text_, r in rows
+        ChunkHit(c.upload_id, c.chunk_index, filename, title, c.locator, c.text, float(r))
+        for c, filename, title, r in rows
     ]
 
 
@@ -244,32 +211,26 @@ def with_short_documents_whole(
     counts = dict(
         db.execute(
             select(UploadChunk.upload_id, func.count())
-            .join(Upload, Upload.id == UploadChunk.upload_id)
-            .where(Upload.workspace_id == workspace_id, UploadChunk.upload_id.in_(ordered_ids))
+            .where(UploadChunk.workspace_id == workspace_id, UploadChunk.upload_id.in_(ordered_ids))
             .group_by(UploadChunk.upload_id)
         ).all()
     )
     short_ids = [uid for uid in ordered_ids if (cnt := counts.get(uid)) is not None and cnt <= max_passages]
-    chunks_by_id: dict[uuid.UUID, list[tuple[uuid.UUID, int, str | None, str]]] = {}
+    chunks_by_id: dict[uuid.UUID, list[UploadChunk]] = {}
     if short_ids:
-        for upload_id, chunk_index, locator, text_ in db.execute(
-            select(
-                UploadChunk.upload_id,
-                UploadChunk.chunk_index,
-                UploadChunk.locator,
-                UploadChunk.text,
-            )
-            .where(UploadChunk.upload_id.in_(short_ids))
+        for chunk in db.scalars(
+            select(UploadChunk)
+            .where(UploadChunk.workspace_id == workspace_id, UploadChunk.upload_id.in_(short_ids))
             .order_by(UploadChunk.upload_id, UploadChunk.chunk_index)
-        ).all():
-            chunks_by_id.setdefault(upload_id, []).append((upload_id, chunk_index, locator, text_))
+        ):
+            chunks_by_id.setdefault(chunk.upload_id, []).append(chunk)
     out: list[ChunkHit] = []
     for uid in ordered_ids:
         if uid in chunks_by_id:
             hit = first_hit[uid]
             out += [
-                ChunkHit(u_id, c_idx, hit.filename, hit.title, loc, txt, hit.rank)
-                for u_id, c_idx, loc, txt in chunks_by_id[uid]
+                ChunkHit(c.upload_id, c.chunk_index, hit.filename, hit.title, c.locator, c.text, hit.rank)
+                for c in chunks_by_id[uid]
             ]
         else:
             out += hits_by_id[uid]
@@ -292,37 +253,36 @@ def rechunk_upload(db: Session, upload: Upload) -> tuple[int, int]:
     (the original file is not needed, ADR 0031). Passages of one page are re-joined first:
     with a space where the old chunker had cut inside a sentence, with a line break where a
     passage had ended a sentence. Returns (passages before, passages after)."""
-    old = db.execute(
-        select(UploadChunk.locator, UploadChunk.text)
-        .where(UploadChunk.upload_id == upload.id)
-        .order_by(UploadChunk.chunk_index)
+    old = db.scalars(
+        select(UploadChunk).where(UploadChunk.upload_id == upload.id).order_by(UploadChunk.chunk_index)
     ).all()
     pages: list[tuple[str | None, str]] = []
-    for locator, text_ in old:
-        page = _page(locator)
+    for chunk in old:
+        page = _page(chunk.locator)
         if pages and pages[-1][0] == page:
             previous = pages[-1][1]
             joiner = "\n" if _SENTENCE_FINAL.search(previous.rstrip()) else " "
-            pages[-1] = (page, previous + joiner + text_)
+            pages[-1] = (page, previous + joiner + chunk.text)
         else:
-            pages.append((page, text_))
-    new_rows: list[dict[str, object]] = []
+            pages.append((page, chunk.text))
+    for chunk in old:
+        db.delete(chunk)
+    db.flush()
+    index = 0
     for page, text_ in pages:
         for number, passage in enumerate(split_passages(text_, limit=None), 1):
-            new_rows.append(
-                {
-                    "upload_id": upload.id,
-                    "chunk_index": len(new_rows),
-                    "workspace_id": upload.workspace_id,
-                    "locator": f"{page}, passage {number}" if page else f"passage {number}",
-                    "text": passage,
-                }
+            db.add(
+                UploadChunk(
+                    upload_id=upload.id,
+                    chunk_index=index,
+                    workspace_id=upload.workspace_id,
+                    locator=f"{page}, passage {number}" if page else f"passage {number}",
+                    text=passage,
+                )
             )
-    db.execute(delete(UploadChunk).where(UploadChunk.upload_id == upload.id))
-    if new_rows:
-        db.execute(insert(UploadChunk), new_rows)
+            index += 1
     db.flush()
-    return len(old), len(new_rows)
+    return len(old), index
 
 
 def rechunk_workspace(db: Session, workspace_id: uuid.UUID) -> tuple[int, int, int]:
@@ -331,25 +291,25 @@ def rechunk_workspace(db: Session, workspace_id: uuid.UUID) -> tuple[int, int, i
     upload_ids = db.scalars(select(Upload.id).where(Upload.workspace_id == workspace_id)).all()
     if not upload_ids:
         return 0, 0, 0
-    old_chunks = db.execute(
-        select(UploadChunk.upload_id, UploadChunk.locator, UploadChunk.text)
+    old_chunks = db.scalars(
+        select(UploadChunk)
         .where(UploadChunk.workspace_id == workspace_id)
         .order_by(UploadChunk.upload_id, UploadChunk.chunk_index)
     ).all()
-    by_upload: dict[uuid.UUID, list[tuple[str | None, str]]] = {}
-    for upload_id, locator, text_ in old_chunks:
-        by_upload.setdefault(upload_id, []).append((locator, text_))
+    by_upload: dict[uuid.UUID, list[UploadChunk]] = {}
+    for chunk in old_chunks:
+        by_upload.setdefault(chunk.upload_id, []).append(chunk)
     new_rows: list[dict[str, object]] = []
     for uid in upload_ids:
         pages: list[tuple[str | None, str]] = []
-        for locator, text_ in by_upload.get(uid, ()):
-            page = _page(locator)
+        for chunk in by_upload.get(uid, ()):
+            page = _page(chunk.locator)
             if pages and pages[-1][0] == page:
                 previous = pages[-1][1]
                 joiner = "\n" if _SENTENCE_FINAL.search(previous.rstrip()) else " "
-                pages[-1] = (page, previous + joiner + text_)
+                pages[-1] = (page, previous + joiner + chunk.text)
             else:
-                pages.append((page, text_))
+                pages.append((page, chunk.text))
         index = 0
         for page, text_ in pages:
             for number, passage in enumerate(split_passages(text_, limit=None), 1):
@@ -376,8 +336,6 @@ def short_documents(
     """All passages of the workspace's short documents (at most `max_passages` each, and at most
     `max_passages` in total), newest document first. Used when a brief allows uploaded documents
     but full-text search matched none of the question's words (ADR 0033)."""
-    if max_passages <= 0:
-        return []
     counts = (
         select(UploadChunk.upload_id, func.count().label("n"))
         .where(UploadChunk.workspace_id == workspace_id)
@@ -385,37 +343,17 @@ def short_documents(
         .subquery()
     )
     uploads = db.execute(
-        select(Upload.id, Upload.filename, Upload.title, counts.c.n)
+        select(Upload.id, Upload.filename, Upload.title)
         .join(counts, counts.c.upload_id == Upload.id)
         .where(Upload.workspace_id == workspace_id, counts.c.n <= max_passages)
-        .order_by(Upload.created_at.desc(), Upload.id.desc())
-        .limit(max_passages)
+        .order_by(Upload.created_at.desc())
     ).all()
-    selected: list[tuple[uuid.UUID, str, str | None]] = []
-    total = 0
-    for upload_id, filename, title, count in uploads:
-        n = int(count)
-        if total + n > max_passages:
-            break
-        selected.append((upload_id, filename, title))
-        total += n
-    if not selected:
-        return []
-    selected_ids = [uid for uid, _, _ in selected]
-    chunks_by_id: dict[uuid.UUID, list[tuple[int, str | None, str]]] = {}
-    for upload_id, chunk_index, locator, text_ in db.execute(
-        select(
-            UploadChunk.upload_id,
-            UploadChunk.chunk_index,
-            UploadChunk.locator,
-            UploadChunk.text,
-        )
-        .where(UploadChunk.upload_id.in_(selected_ids))
-        .order_by(UploadChunk.upload_id, UploadChunk.chunk_index)
-    ).all():
-        chunks_by_id.setdefault(upload_id, []).append((chunk_index, locator, text_))
     out: list[ChunkHit] = []
-    for upload_id, filename, title in selected:
-        for chunk_index, locator, text_ in chunks_by_id.get(upload_id, ()):
-            out.append(ChunkHit(upload_id, chunk_index, filename, title, locator, text_, 0.0))
+    for upload_id, filename, title in uploads:
+        chunks = db.scalars(
+            select(UploadChunk).where(UploadChunk.upload_id == upload_id).order_by(UploadChunk.chunk_index)
+        ).all()
+        if len(out) + len(chunks) > max_passages:
+            break
+        out += [ChunkHit(c.upload_id, c.chunk_index, filename, title, c.locator, c.text, 0.0) for c in chunks]
     return out
